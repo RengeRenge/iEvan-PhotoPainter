@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}选择相册目录 - iEvan PhotoPainter{% endblock %}
+{% block content %}
+<h1>选择 OneDrive 相册目录</h1>
+<p><a href="{{ url_for('settings_page') }}">← 返回设置</a></p>
+
+<section class="card">
+  <p>当前相册目录：<code>{{ current_source or '未配置' }}</code></p>
+  <div class="breadcrumbs">
+    {% for crumb in breadcrumbs %}
+      {% if not loop.last %}
+        <a href="{{ url_for('folders_page', path=crumb.path) }}">{{ crumb.name }}</a> /
+      {% else %}
+        <strong>{{ crumb.name }}</strong>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% if parent is not none %}
+    <p><a class="button secondary small" href="{{ url_for('folders_page', path=parent) }}">↑ 上一级</a></p>
+  {% endif %}
+  <form method="post" action="{{ url_for('settings_rclone_source') }}" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="source" value="{{ target_source }}">
+    <button type="submit" class="primary">选择当前目录：{{ target_source }}</button>
+  </form>
+  <p class="muted">选择后只读取该目录（及其子目录）里的 jpg / jpeg / png / heic / heif 照片（单文件 ≤50MB），视频与其他文件不会同步。</p>
+</section>
+
+<section class="card">
+  <h2>子目录</h2>
+  {% if error %}
+    <p class="error-text">{{ error }}</p>
+    <p class="muted">若提示 rclone 错误：请确认已在「OneDrive 授权」完成授权、rclone 可执行文件存在且相框网络可访问 OneDrive。</p>
+  {% elif folders %}
+    <ul class="folder-list">
+      {% for item in folders %}
+      <li>
+        <a href="{{ url_for('folders_page', path=item.path) }}">📁 {{ item.name }}</a>
+        <form method="post" action="{{ url_for('settings_rclone_source') }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="source" value="{{ remote }}:{{ item.path }}">
+          <button type="submit" class="secondary small">选择</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted">该目录下没有子目录，可直接点击上方「选择当前目录」。</p>
+  {% endif %}
+</section>
+{% endblock %}

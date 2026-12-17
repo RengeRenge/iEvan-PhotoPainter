@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}日志 - iEvan PhotoPainter{% endblock %}
+{% block content %}
+<h1>日志</h1>
+
+<section class="card">
+  <form method="get" action="{{ url_for('logs_page') }}" class="toolbar" style="margin-bottom:0">
+    <label class="inline" style="margin:0">级别
+      <select name="level" style="width:auto;margin-top:0;display:inline-block">
+        <option value="" {{ 'selected' if not level else '' }}>全部</option>
+        <option value="INFO" {{ 'selected' if level == 'INFO' else '' }}>INFO</option>
+        <option value="WARNING" {{ 'selected' if level == 'WARNING' else '' }}>WARN</option>
+        <option value="ERROR" {{ 'selected' if level == 'ERROR' else '' }}>ERROR</option>
+      </select>
+    </label>
+    <label class="inline" style="margin:0">行数
+      <input type="number" name="lines" min="10" max="5000" value="{{ lines_count }}" style="width:90px;margin-top:0;display:inline-block">
+    </label>
+    <label class="inline" style="margin:0">
+      <input type="checkbox" name="auto" value="1" {{ 'checked' if auto else '' }}> 自动刷新（5 秒）
+    </label>
+    <button type="submit" class="primary">查询</button>
+    <a class="button secondary" href="{{ url_for('logs_download') }}">下载完整日志</a>
+  </form>
+</section>
+
+<section class="card">
+  {% if lines %}
+    <div class="log-view">
+{% for line in lines %}{% if '| ERROR |' in line %}<span class="log-line-error">{{ line }}</span>
+{% elif '| WARNING |' in line %}<span class="log-line-warning">{{ line }}</span>
+{% else %}{{ line }}
+{% endif %}{% endfor %}
+    </div>
+  {% else %}
+    <p class="muted">暂无日志（或该级别下没有记录）。</p>
+  {% endif %}
+  <p class="muted">按时间倒序显示最近 {{ lines_count }} 行{% if level %}（仅 {{ level }}）{% endif %}；日志文件：logs/photoframe.log（单文件 5MB，保留 30 份）。</p>
+</section>
+{% endblock %}
+
+{% block scripts %}
+{% if auto %}
+<script>
+setTimeout(function () { window.location.reload(); }, 5000);
+</script>
+{% endif %}
+{% endblock %}

@@ -127,7 +127,8 @@ class DisplayTest(unittest.TestCase):
     def test_create_display_modes(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsInstance(create_display("sim", display_dir=tmp), SimulationDisplay)
-        with self.assertRaises(NotImplementedError):
+        # 真实 EPD 驱动只在树莓派硬件上可用；PC 上初始化会因缺少 SPI/GPIO 依赖报错
+        with self.assertRaises((RuntimeError, ImportError, NotImplementedError)):
             create_display("epd")
         with self.assertRaises(ValueError):
             create_display("unknown", display_dir=".")

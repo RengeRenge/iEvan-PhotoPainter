@@ -2,7 +2,64 @@
 {% block title %}概览 - iEvan PhotoPainter{% endblock %}
 {% block content %}
 <h1>概览</h1>
+
+{% if auth_failed %}
+<div class="flash flash-error">
+  OneDrive 授权已失效，请到 <a href="{{ url_for('auth_page') }}">OneDrive 授权</a> 重新授权；期间继续使用本地照片轮播，不删除本地照片。
+</div>
+{% endif %}
+
+<section class="card">
+  <h2>常用操作</h2>
+  <div class="actions">
+    <form method="post" action="{{ url_for('action_refresh') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="primary">立即刷新</button>
+    </form>
+    <form method="post" action="{{ url_for('action_next') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="secondary">换下一张</button>
+    </form>
+    <form method="post" action="{{ url_for('action_sync') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="secondary">立即同步 OneDrive</button>
+    </form>
+    <form method="post" action="{{ url_for('action_reconvert') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="secondary">重新转码</button>
+    </form>
+  </div>
+  <p class="muted">「立即刷新」= 同步 → 选下一张 → 转码 → 刷屏；「换下一张」不等同步直接选下一张；「重新转码」清当前图缓存并重建后重刷。后台执行，完成后刷新本页查看结果。</p>
+</section>
+
 <div class="grid">
+  <section class="card">
+    <h2>当前显示</h2>
+    {% if current_photo %}
+      <img class="thumb-current" src="{{ url_for('photo_thumb', photo_id=current_photo.id) }}" alt="当前照片缩略图">
+      <dl class="kv">
+        <dt>文件</dt>
+        <dd><a href="{{ url_for('photo_detail', photo_id=current_photo.id) }}">{{ current_photo.rel_path }}</a></dd>
+        <dt>已显示</dt>
+        <dd>{{ current_photo.shown_count }} 次（上次 {{ current_photo.last_shown_at or '—' }}）</dd>
+        <dt>尺寸</dt>
+        <dd>{{ current_photo.width }}×{{ current_photo.height }}（{{ current_photo.format }}）</dd>
+      </dl>
+    {% elif current_photo_id %}
+      <p>照片 id={{ current_photo_id }}（记录不存在）</p>
+    {% else %}
+      <p class="muted">—（默认图或尚未刷新）</p>
+    {% endif %}
+    <dl class="kv">
+      <dt>照片总数</dt>
+      <dd>{{ photo_count }} 张（启用 {{ enabled_count }} 张）</dd>
+      <dt>下次刷新</dt>
+      <dd>{{ next_refresh or '—' }}</dd>
+      <dt>上次刷新</dt>
+      <dd>{{ last_refresh_at or '—' }}</dd>
+    </dl>
+  </section>
+
   <section class="card">
     <h2>OneDrive 授权与同步</h2>
     <p>
@@ -17,35 +74,65 @@
       {% endif %}
     </p>
     <dl class="kv">
+      <dt>相册目录</dt>
+      <dd>{{ rclone_source or '未配置（请到设置 → 相册目录选择）' }}</dd>
       <dt>最后同步时间</dt>
       <dd>{{ last_sync_at or '—' }}</dd>
       <dt>最后同步结果</dt>
-      <dd>{% if last_sync_result == 'ok' %}成功{% elif last_sync_result == 'failed' %}失败{% else %}—{% endif %}</dd>
+      <dd>
+        {% if last_sync_result == 'ok' %}成功{% if last_sync_duration is not none %}（{{ last_sync_duration }}s）{% endif %}
+        {% elif last_sync_result == 'failed' %}失败
+        {% else %}—{% endif %}
+      </dd>
     </dl>
     {% if last_sync_error %}
       <p class="error-text">错误：{{ last_sync_error }}</p>
     {% endif %}
-    <p><a class="button" href="{{ url_for('auth_page') }}">OneDrive 授权 / 重新授权</a></p>
+    <p><a class="button secondary small" href="{{ url_for('auth_page') }}">OneDrive 授权 / 重新授权</a></p>
   </section>
 
   <section class="card">
-    <h2>照片库与刷新</h2>
+    <h2>设备状态</h2>
     <dl class="kv">
-      <dt>照片总数</dt>
-      <dd>{{ photo_count }} 张（启用 {{ enabled_count }} 张）</dd>
-      <dt>当前显示</dt>
+      <dt>电池电压</dt>
       <dd>
-        {% if current_photo %}
-          {{ current_photo.rel_path }}（已显示 {{ current_photo.shown_count }} 次）
-        {% elif current_photo_id %}
-          照片 id={{ current_photo_id }}
-        {% else %}
-          —（默认图或尚未刷新）
-        {% endif %}
+        {% if battery %}
+          {{ '%.2f'|format(battery.voltage) }} V
+          {% if battery.current_ma is not none %}（估算电流 {{ '%.0f'|format(battery.current_ma) }} mA）{% endif %}
+        {% else %}N/A{% endif %}
       </dd>
-      <dt>下次刷新</dt>
-      <dd>{{ next_refresh or '—' }}</dd>
+      <dt>充电状态</dt>
+      <dd>
+        {% if battery and battery.charging == True %}<span class="badge badge-ok">充电中</span>
+        {% elif battery and battery.charging == False %}<span class="badge badge-muted">电池供电</span>
+        {% else %}N/A{% endif %}
+      </dd>
+      <dt>系统运行时长</dt>
+      <dd>{{ uptime_text }}</dd>
+      <dt>SD 卡空间</dt>
+      <dd>
+        {% if disk %}可用 {{ disk.free_gb }} GB / 共 {{ disk.total_gb }} GB（已用 {{ disk.percent }}%）{% else %}N/A{% endif %}
+      </dd>
     </dl>
+  </section>
+
+  <section class="card">
+    <h2>最近展示记录</h2>
+    {% if history %}
+      <dl class="kv">
+        {% for item in history %}
+          <dt>{{ item.shown_at }}</dt>
+          <dd>
+            {% if item.photo_id %}照片 #{{ item.photo_id }}{% else %}默认图{% endif %}
+            · {{ item.trigger }} · {{ item.result }}
+            {% if item.message %}<span class="muted">（{{ item.message }}）</span>{% endif %}
+          </dd>
+        {% endfor %}
+      </dl>
+    {% else %}
+      <p class="muted">暂无展示记录。</p>
+    {% endif %}
   </section>
 </div>
 {% endblock %}
+

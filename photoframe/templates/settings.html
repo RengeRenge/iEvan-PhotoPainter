@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}设置 - iEvan PhotoPainter{% endblock %}
+{% block content %}
+<h1>设置</h1>
+
+<div class="grid">
+  <section class="card">
+    <h2>OneDrive 相册目录</h2>
+    <dl class="kv">
+      <dt>当前相册目录</dt>
+      <dd>{{ rclone_source or '未配置' }}</dd>
+      <dt>rclone</dt>
+      <dd>{{ rclone_bin }}{% if rclone_config %}（配置：{{ rclone_config }}）{% endif %}</dd>
+      <dt>显示模式</dt>
+      <dd>{{ display_mode }}</dd>
+    </dl>
+    <p><a class="button primary" href="{{ url_for('folders_page') }}">浏览 OneDrive 并选择目录</a></p>
+    <form method="post" action="{{ url_for('settings_rclone_source') }}" style="margin-top:12px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>或手动填写（形如 <code>onedrive:i颖</code>）
+        <input type="text" name="source" value="{{ rclone_source }}" placeholder="onedrive:相册目录">
+      </label>
+      <button type="submit" class="secondary">保存相册目录</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>刷新与选图</h2>
+    <form method="post" action="{{ url_for('settings_general') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>刷新间隔（小时，1–24）
+        <input type="number" name="refresh_interval_hours" min="1" max="24" value="{{ settings.refresh_interval_hours }}" required>
+      </label>
+      <label>静音时段开始（HH:MM）
+        <input type="time" name="quiet_start" value="{{ settings.quiet_start }}" required>
+      </label>
+      <label>静音时段结束（HH:MM）
+        <input type="time" name="quiet_end" value="{{ settings.quiet_end }}" required>
+      </label>
+      <label>选图模式</label>
+      <div style="margin-bottom:12px">
+        <label class="inline"><input type="radio" name="selection_mode" value="shuffle" {{ 'checked' if settings.selection_mode != 'random' else '' }}> 洗牌轮播（一轮内不重复，推荐）</label>
+        <label class="inline"><input type="radio" name="selection_mode" value="random" {{ 'checked' if settings.selection_mode == 'random' else '' }}> 纯随机（允许重复，仅避免连续相同）</label>
+      </div>
+      <label class="inline" style="margin-bottom:12px">
+        <input type="checkbox" name="auto_sync" value="1" {{ 'checked' if settings.auto_sync == '1' else '' }}> 定时刷新前自动同步 OneDrive
+      </label>
+      <div class="actions">
+        <button type="submit" class="primary">保存设置</button>
+      </div>
+      <p class="muted">定时器按整点网格触发（如 4 小时 = 00/04/08/12/16/20 点）；处于静音时段直接跳过且不补刷。</p>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>默认图（空库兜底）</h2>
+    <p class="muted">当前默认图：<code>{{ settings.default_image }}</code>。上传的图片会自动裁剪并转为 800×480 六色 BMP。</p>
+    <form method="post" action="{{ url_for('settings_default_image') }}" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>选择图片（jpg / jpeg / png / heic / heif，≤50MB）
+        <input type="file" name="default_image" accept=".jpg,.jpeg,.png,.heic,.heif" required>
+      </label>
+      <button type="submit" class="primary">上传并设为默认图</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>全部照片恢复默认调整</h2>
+    <p class="muted">把所有照片的旋转、缩放、裁剪中心恢复为默认（旋转 0°、缩放 1.0、居中），保留启用/停用状态；不修改任何原图。</p>
+    <form method="post" action="{{ url_for('settings_reset_crops') }}" onsubmit="return confirm('确定把全部照片恢复默认调整吗？');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="secondary">全部照片恢复默认调整</button>
+    </form>
+    <hr style="border:none;border-top:1px solid var(--border);margin:16px 0">
+    <h2>转码缓存</h2>
+    <p class="muted">缓存是纯派生物，可随时清空；下次刷新或预览时会从原图归档自动重建，不影响裁剪参数与原始照片。</p>
+    <form method="post" action="{{ url_for('settings_clear_cache') }}" onsubmit="return confirm('确定清空全部转码缓存吗？');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="secondary">清空转码缓存</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>后台账号与密码</h2>
+    <form method="post" action="{{ url_for('settings_password') }}" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>用户名
+        <input type="text" name="username" value="{{ settings.admin_username or 'admin' }}" required>
+      </label>
+      <label>当前密码
+        <input type="password" name="current_password" required autocomplete="current-password">
+      </label>
+      <label>新密码（至少 6 位）
+        <input type="password" name="new_password" minlength="6" required autocomplete="new-password">
+      </label>
+      <label>确认新密码
+        <input type="password" name="confirm_password" minlength="6" required autocomplete="new-password">
+      </label>
+      <button type="submit" class="primary">修改账号密码</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

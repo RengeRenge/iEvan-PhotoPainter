@@ -71,6 +71,14 @@ def next_refresh_time(db: Database, now: datetime | None = None) -> datetime:
     return next_refresh_at(now, interval_hours=interval, quiet_start=quiet_start, quiet_end=quiet_end)
 
 
+def backup_database_safely(db: Database, paths: Paths, now: datetime | None = None) -> None:
+    """轻量备份数据库（FR-11），失败只记日志不影响主流程。"""
+    try:
+        db.backup_database(paths.data_dir / "backups", now=now)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("数据库备份失败（忽略）: %s", exc)
+
+
 def _sync_and_scan(
     db: Database,
     paths: Paths,
@@ -174,6 +182,7 @@ def run_sync(
                 sync_runner=sync_runner,
                 backup_config=backup_config,
             )
+            backup_database_safely(db, paths, now)
             return result, report, None
     finally:
         lock.release()
@@ -206,7 +215,7 @@ def run_refresh(
         return RefreshResult(status="busy", message="正在刷新", duration=time.monotonic() - started)
     try:
         with Database(paths.db_path) as db:
-            return _refresh_locked(
+            result = _refresh_locked(
                 db,
                 paths,
                 now,
@@ -224,6 +233,8 @@ def run_refresh(
                 rng=rng,
                 backup_config=backup_config,
             )
+            backup_database_safely(db, paths, now)
+            return result
     finally:
         lock.release()
 
@@ -329,6 +340,7 @@ def _refresh_locked(
                 cache_dir=paths.cache_dir,
                 content_hash=photo["content_hash"],
             )
+            validate_bmp(bmp_path)  # 刷屏前校验尺寸/颜色合法性，避免坏图送入驱动
             chosen_photo = photo
             break
         except (RenderError, ValueError, OSError) as exc:
@@ -445,3 +457,115 @@ def _refresh_locked(
         used_cache=used_cache,
         duration=duration,
     )
+
+
+def run_redisplay(
+    paths: Paths,
+    *,
+    photo_id: int | None = None,
+    trigger: str = "redisplay",
+    display: Display | None = None,
+    display_mode: str = "sim",
+    now: datetime | None = None,
+) -> RefreshResult:
+    """按当前参数重新转码并重刷指定照片（默认当前图）；不改选图队列与展示计数。"""
+    now = now or datetime.now()
+    started = time.monotonic()
+    paths.ensure_dirs()
+    lock = FileLock(paths.lock_path)
+    if not lock.acquire():
+        logger.info("已有刷新任务正在运行，重刷请求返回「正在刷新」")
+        return RefreshResult(status="busy", message="正在刷新", duration=time.monotonic() - started)
+    try:
+        with Database(paths.db_path) as db:
+            if photo_id is None:
+                current_id = db.get_state("current_photo_id")
+                photo_id = int(current_id) if current_id is not None else None
+            photo = db.get_photo(photo_id) if photo_id is not None else None
+            if photo is None:
+                message = "当前没有可重刷的照片"
+                logger.warning(message)
+                return RefreshResult(status="failed", message=message, error=message, duration=time.monotonic() - started)
+            params = RenderParams(
+                rotation=float(photo["rotation"]),
+                zoom=float(photo["zoom"]),
+                center_x=float(photo["center_x"]),
+                center_y=float(photo["center_y"]),
+            )
+            archive_file = paths.archive_dir / photo["archive_path"]
+            try:
+                bmp_path, used_cache = get_or_convert(
+                    archive_file,
+                    params,
+                    cache_dir=paths.cache_dir,
+                    content_hash=photo["content_hash"],
+                )
+                validate_bmp(bmp_path)
+            except (RenderError, ValueError, OSError) as exc:
+                message = f"重刷失败：转码错误: {exc}"
+                logger.error(message)
+                db.add_history(
+                    photo_id=int(photo["id"]),
+                    shown_at=now.isoformat(timespec="seconds"),
+                    trigger=trigger,
+                    result="failed",
+                    message=str(exc),
+                )
+                return RefreshResult(status="failed", message=message, error=message, duration=time.monotonic() - started)
+            try:
+                display_obj = display or create_display(display_mode, display_dir=paths.display_dir)
+            except (NotImplementedError, ValueError) as exc:
+                message = f"无法初始化显示设备: {exc}"
+                logger.error(message)
+                return RefreshResult(status="failed", message=message, error=message, duration=time.monotonic() - started)
+
+            show_error: str | None = None
+            for attempt in range(2):
+                try:
+                    display_obj.show(bmp_path)
+                    show_error = None
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    show_error = str(exc)
+                    logger.error("重刷屏失败（第 %d 次）: %s", attempt + 1, exc)
+
+            now_iso = now.isoformat(timespec="seconds")
+            db.set_state("last_refresh_at", now_iso)
+            if show_error is not None:
+                db.add_history(
+                    photo_id=int(photo["id"]),
+                    shown_at=now_iso,
+                    trigger=trigger,
+                    result="failed",
+                    message=f"刷屏失败: {show_error}",
+                )
+                return RefreshResult(
+                    status="failed",
+                    message=f"刷屏失败: {show_error}",
+                    error=show_error,
+                    photo_id=int(photo["id"]),
+                    bmp_path=bmp_path,
+                    used_cache=used_cache,
+                    duration=time.monotonic() - started,
+                )
+            db.set_state("current_photo_id", int(photo["id"]))
+            db.add_history(
+                photo_id=int(photo["id"]),
+                shown_at=now_iso,
+                trigger=trigger,
+                result="ok",
+                message=f"重刷 {photo['rel_path']}",
+            )
+            enforce_cache_limit(paths.cache_dir, keep={bmp_path})
+            duration = time.monotonic() - started
+            logger.info("重刷完成（%s）: %s，耗时 %.2fs", trigger, photo["rel_path"], duration)
+            return RefreshResult(
+                status="ok",
+                message=f"显示 {photo['rel_path']}",
+                photo_id=int(photo["id"]),
+                bmp_path=bmp_path,
+                used_cache=used_cache,
+                duration=duration,
+            )
+    finally:
+        lock.release()

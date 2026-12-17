@@ -1,0 +1,212 @@
+{% extends "base.html" %}
+{% block title %}调整照片 - iEvan PhotoPainter{% endblock %}
+{% block content %}
+<h1>调整照片</h1>
+<p>
+  <a href="{{ url_for('photos_page') }}">← 返回照片库</a>
+  <span class="muted">｜ {{ photo.rel_path }}（id={{ photo.id }}，{{ photo.width }}×{{ photo.height }}，{{ photo.format }}）</span>
+  {% if is_current %}<span class="badge badge-ok">当前显示</span>{% endif %}
+  {% if not photo.enabled %}<span class="badge badge-warn">已停用</span>{% endif %}
+</p>
+
+<div class="grid">
+  <section class="card">
+    <h2>六色模拟预览（与刷屏结果一致）</h2>
+    <div class="preview-box">
+      <img id="preview" src="{{ url_for('photo_preview', photo_id=photo.id) }}" alt="六色预览">
+    </div>
+    <p class="muted" id="preview-status">拖动滑块或输入角度后自动更新预览；保存后需「仅重刷当前图」才会刷到屏幕。</p>
+  </section>
+
+  <section class="card">
+    <h2>裁剪与旋转（非破坏性，只改参数）</h2>
+    <form method="post" action="{{ url_for('photo_update', photo_id=photo.id) }}" id="adjust-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="controls">
+        <div>
+          <label>旋转角度（顺时针，0–359.9°）
+            <input type="range" id="rotation-range" min="0" max="359.9" step="0.1" value="{{ photo.rotation }}">
+          </label>
+          <div class="slider-row">
+            <span class="muted">角度</span>
+            <input type="number" id="rotation" name="rotation" min="0" max="359.9" step="0.1" value="{{ photo.rotation }}" style="margin-top:0">
+            <span>°</span>
+          </div>
+          <div class="quick-rotations" style="margin-top:8px">
+            <button type="button" class="secondary small" data-rotation="0">0°</button>
+            <button type="button" class="secondary small" data-rotation="90">90°</button>
+            <button type="button" class="secondary small" data-rotation="180">180°</button>
+            <button type="button" class="secondary small" data-rotation="270">270°</button>
+          </div>
+        </div>
+
+        <div>
+          <label>缩放系数（1.0–4.0，相对默认填充）
+            <input type="range" id="zoom-range" min="1" max="4" step="0.05" value="{{ photo.zoom }}">
+          </label>
+          <div class="slider-row">
+            <span class="muted">缩放</span>
+            <input type="number" id="zoom" name="zoom" min="1" max="4" step="0.05" value="{{ photo.zoom }}" style="margin-top:0">
+            <span>×</span>
+          </div>
+        </div>
+
+        <div>
+          <label>裁剪中心 X（0.0 左 – 1.0 右）
+            <input type="range" id="center_x-range" min="0" max="1" step="0.01" value="{{ photo.center_x }}">
+          </label>
+          <div class="slider-row">
+            <span class="muted">中心 X</span>
+            <input type="number" id="center_x" name="center_x" min="0" max="1" step="0.01" value="{{ photo.center_x }}" style="margin-top:0">
+            <span></span>
+          </div>
+        </div>
+
+        <div>
+          <label>裁剪中心 Y（0.0 上 – 1.0 下）
+            <input type="range" id="center_y-range" min="0" max="1" step="0.01" value="{{ photo.center_y }}">
+          </label>
+          <div class="slider-row">
+            <span class="muted">中心 Y</span>
+            <input type="number" id="center_y" name="center_y" min="0" max="1" step="0.01" value="{{ photo.center_y }}" style="margin-top:0">
+            <span></span>
+          </div>
+        </div>
+      </div>
+      <div class="actions" style="margin-top:16px">
+        <button type="submit" class="primary">保存调整</button>
+        <button type="button" class="secondary" id="preview-refresh">刷新预览</button>
+      </div>
+      <p class="muted">当前：{{ '已自定义' if is_custom else '默认填充（居中裁剪）' }}。保存后原图归档不变，缓存会按新参数重建。</p>
+    </form>
+
+    <div class="actions" style="margin-top:14px">
+      <form method="post" action="{{ url_for('photo_reset', photo_id=photo.id) }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="secondary">恢复默认</button>
+      </form>
+      <form method="post" action="{{ url_for('action_redisplay') }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="photo_id" value="{{ photo.id }}">
+        <button type="submit" class="primary">仅重刷当前图</button>
+      </form>
+      <form method="post" action="{{ url_for('photo_toggle', photo_id=photo.id) }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="secondary">{{ '停用此照片' if photo.enabled else '启用此照片' }}</button>
+      </form>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var ids = ['rotation', 'zoom', 'center_x', 'center_y'];
+  var fields = {};
+  ids.forEach(function (id) {
+    fields[id] = {
+      range: document.getElementById(id + '-range'),
+      number: document.getElementById(id)
+    };
+  });
+  var preview = document.getElementById('preview');
+  var status = document.getElementById('preview-status');
+  var baseUrl = preview.dataset.baseUrl || "{{ url_for('photo_preview', photo_id=photo.id) }}";
+  var timer = null;
+
+  function readValues() {
+    return {
+      rotation: fields.rotation.number.value,
+      zoom: fields.zoom.number.value,
+      center_x: fields.center_x.number.value,
+      center_y: fields.center_y.number.value
+    };
+  }
+
+  function updatePreview() {
+    var v = readValues();
+    var url = baseUrl + '?rotation=' + encodeURIComponent(v.rotation) +
+      '&zoom=' + encodeURIComponent(v.zoom) +
+      '&center_x=' + encodeURIComponent(v.center_x) +
+      '&center_y=' + encodeURIComponent(v.center_y) +
+      '&t=' + Date.now();
+    status.textContent = '正在生成六色预览（首次约需数秒）…';
+    var img = new Image();
+    img.onload = function () {
+      preview.src = img.src;
+      status.textContent = '预览已更新；保存后点「仅重刷当前图」刷到屏幕。';
+    };
+    img.onerror = function () {
+      status.textContent = '预览生成失败，请检查参数或稍后重试。';
+    };
+    img.src = url;
+  }
+
+  function schedulePreview() {
+    if (timer) { clearTimeout(timer); }
+    timer = setTimeout(updatePreview, 350);
+  }
+
+  ids.forEach(function (id) {
+    fields[id].range.addEventListener('input', function () {
+      fields[id].number.value = this.value;
+      schedulePreview();
+    });
+    fields[id].number.addEventListener('input', function () {
+      var min = parseFloat(fields[id].range.min);
+      var max = parseFloat(fields[id].range.max);
+      var v = parseFloat(this.value);
+      if (!isNaN(v)) {
+        fields[id].range.value = Math.max(min, Math.min(max, v));
+      }
+      schedulePreview();
+    });
+  });
+
+  document.querySelectorAll('[data-rotation]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var value = this.getAttribute('data-rotation');
+      fields.rotation.range.value = value;
+      fields.rotation.number.value = value;
+      schedulePreview();
+    });
+  });
+
+  // 拖拽预览画布调整裁剪中心（图片跟随拖动方向移动）
+  var dragging = null;
+  preview.style.cursor = 'grab';
+  preview.style.touchAction = 'none';
+  preview.addEventListener('pointerdown', function (ev) {
+    dragging = {
+      x: ev.clientX,
+      y: ev.clientY,
+      cx: parseFloat(fields.center_x.number.value),
+      cy: parseFloat(fields.center_y.number.value)
+    };
+    try { preview.setPointerCapture(ev.pointerId); } catch (e) {}
+    preview.style.cursor = 'grabbing';
+    ev.preventDefault();
+  });
+  preview.addEventListener('pointermove', function (ev) {
+    if (!dragging) { return; }
+    var rect = preview.getBoundingClientRect();
+    var zoom = parseFloat(fields.zoom.number.value) || 1;
+    var dx = (ev.clientX - dragging.x) / Math.max(1, rect.width) / zoom;
+    var dy = (ev.clientY - dragging.y) / Math.max(1, rect.height) / zoom;
+    var cx = Math.max(0, Math.min(1, dragging.cx - dx));
+    var cy = Math.max(0, Math.min(1, dragging.cy - dy));
+    fields.center_x.number.value = cx.toFixed(2);
+    fields.center_x.range.value = cx;
+    fields.center_y.number.value = cy.toFixed(2);
+    fields.center_y.range.value = cy;
+    schedulePreview();
+  });
+  function endDrag() { dragging = null; preview.style.cursor = 'grab'; }
+  preview.addEventListener('pointerup', endDrag);
+  preview.addEventListener('pointercancel', endDrag);
+
+  document.getElementById('preview-refresh').addEventListener('click', updatePreview);
+})();
+</script>
+{% endblock %}

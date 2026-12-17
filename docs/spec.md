@@ -225,6 +225,7 @@
 
 - 使用 `rclone sync <remote:相册目录> /opt/photoframe/photos`（镜像同步，OneDrive 是唯一事实源），每次定时任务开始前执行一次；后台可关闭自动同步或手动触发。
 - 同步参数需排除隐藏文件与临时文件：`--exclude ".*"`、`--exclude "._*"`、`--exclude "*.tmp"`、`--exclude "*.part"`（避免 macOS/同步中的临时文件引发问题）。
+- **只同步支持的图片格式**：`--include "*.jpg"` / `*.jpeg` / `*.png` / `*.heic` / `*.heif`（含大写扩展名），其后 `--exclude "*"`；`--max-size 50M` 与 FR-2 单文件上限一致。原因：相机胶卷类目录常混有视频（单个可达数百 MB），全量镜像会撑爆 TF 卡（2026-12-18 实测 9 个 MP4 即占 7GB）。rclone 过滤规则按出现顺序匹配，`--include` 必须写在 `--exclude "*"` 之前。
 - 单次同步超时默认 300 秒；失败不阻塞后续选图与刷屏。
 - 记录并展示：上次同步时间、成功/失败、耗时、失败原因（后台红字提示）。
 - 同步完成后比对本地照片：
@@ -323,7 +324,8 @@
 | 操作 | `立即刷新`（完整流程，含同步与选下一张）、`换下一张`（不等同步，直接选下一张）、`立即同步 OneDrive`、`重新转码`（清本图缓存并重建） |
 | OneDrive 授权 | 显示授权状态（正常/已失效）、最后成功同步时间与错误摘要；**方式一（推荐）设备码一键授权**：点击生成验证码/授权链接，后台自动轮询完成授权并写入 `rclone.conf`、验证同步（未配置 Azure 应用时展示注册步骤）；方式二：粘贴 `rclone authorize "onedrive"` 输出的 token JSON（合并进现有 remote）；方式三：上传完整 `rclone.conf`；保存前校验格式、自动备份旧配置并设权限 600；保存后自动执行一次同步验证并更新状态；页面与日志均不回显 token |
 | 日志 | 按时间倒序展示最近日志（默认 300 行，可调），按级别筛选（INFO/WARN/ERROR），支持下载完整日志；自动刷新按钮 |
-| 设置 | 刷新间隔（默认 4 小时，≥1）、静音时段（默认 23:00–07:00）、选图模式（洗牌/纯随机）、自动同步开关、后台账号密码修改、默认图上传/更换 |
+| 设置 | 刷新间隔（默认 4 小时，≥1）、静音时段（默认 23:00–07:00）、选图模式（洗牌/纯随机）、自动同步开关、后台账号密码修改、默认图上传/更换、**相册目录（`rclone_source`）配置**、全部照片恢复默认调整、清空全部转码缓存 |
+| 相册目录选择（v1.7） | 设置页「浏览 OneDrive 并选择目录」：调用 `rclone lsjson --dirs-only --max-depth 1` 逐级浏览 OneDrive 目录（面包屑 + 子目录列表 + 上/下一级），点击即把 `remote:path` 写回 `config/config.yaml` 的 `rclone_source`（保留其他键与注释，原子写入 600）；也可手动填写。路径校验拒绝 `..`、反斜杠与控制字符。授权失效或 rclone 缺失时页面给出明确错误提示 |
 
 - 所有操作均记录操作日志（谁/何时/做了什么）。
 - 前端资源本地自带，不依赖公网 CDN（相框可能处于无外网环境）。
@@ -596,7 +598,8 @@ WantedBy=timers.target
 4. **不创建客户端密码**（推荐）：不需要在「证书和密码」中新建密码，公共客户端无密码过期问题。
    - 备选：若使用机密客户端，可创建客户端密码并填入 `oauth_client_secret`；密码最长 2 年（站内通常 90 天 / 1 年 / 2 年 / 自定义最多 24 个月），需到期前轮换：建新密码 → 更新 `config.yaml` → 后台重新授权验证 → 删除旧密码。**不推荐**，除非有特殊限制必须用 secret。
 5. **添加 Microsoft Graph 委托权限**：应用左侧「API 权限」→ 添加权限 → Microsoft Graph → 委托的权限，添加：
-   - `Files.Read`、`Files.ReadWrite`、`Files.Read.All`、`Files.ReadWrite.All`、`offline_access`、`User.Read`、`Sites.Read.All`（与 rclone OneDrive 默认 scope 对齐，避免 rclone 刷新 token 时 scope 未授权）；
+   - `Files.Read`、`Files.ReadWrite`、`Files.Read.All`、`Files.ReadWrite.All`、`offline_access`、`User.Read`；
+   - **不要申请 `Sites.Read.All`**（v1.7 实测）：它是 SharePoint 权限，个人 Microsoft 账号在同意环节会直接返回 `server_error`（浏览器侧常被误显示为「验证码已过期」）；本项目设备码授权 scope 已固定为上述 6 项；
    - 如页面提供「代表 <目录> 授予管理员同意」按钮，建议点一下（仅影响自建新租户）。
 
 #### 8.4.3 `config/config.yaml` 配置示例
@@ -604,14 +607,15 @@ WantedBy=timers.target
 ```yaml
 # OneDrive 设备码一键授权（公共客户端，不创建客户端密码）
 oauth_client_id: "你的应用程序(客户端)ID"
-oauth_tenant: common          # 自建应用为 Multitenant + personal 时用 common
+oauth_tenant: consumers       # 个人版 OneDrive 用 consumers（仅个人账号）；工作/学校账号用 organizations 或具体租户 ID；通用用 common
 # oauth_client_secret: 留空或删除本行（公共客户端；填写则按机密客户端模式，secret 会过期）
 
-rclone_bin: rclone
-rclone_source: "onedrive:Photos/相册目录"   # 换成你的 OneDrive 相册目录
-rclone_config: /home/pi/.config/rclone/rclone.conf   # 相框；Windows 本机测试填本机路径
+rclone_bin: /usr/bin/rclone   # 建议使用官方最新版（见 §8.4.6：Debian 自带 rclone 1.60 下载个人版 OneDrive 会 401）
+rclone_source: "onedrive:i颖"  # 相册目录：可在 Web 后台「设置 → 浏览 OneDrive 并选择目录」直接选
+rclone_config: /home/renge/.config/rclone/rclone.conf   # 相框；Windows 本机测试填本机路径
 display_mode: epd             # PC 模拟填 sim
 sync_timeout: 300
+ina219_address: "0x43"        # 电量计 INA219 的 I²C 地址（PhotoPainter B 实测 0x43，非 0x40）
 ```
 
 - `config/config.yaml` 若包含 secret 需设为权限 600；放到相框时与运行用户保持同一用户/同一路径（见 FR-1a）；
@@ -651,6 +655,9 @@ sync_timeout: 300
 | 授权成功但同步验证失败（认证类） | 确认 rclone 使用同一 `client_id`/`rclone.conf`（后台会自动写入）；若 rclone 版本过旧请升级 |
 | 授权成功但同步验证失败（rclone 未安装/路径错/`rclone_source` 未配置） | token 已保存；修复 `rclone_bin`/`rclone_source`/`rclone_config` 后再次同步即可 |
 | 验证码过期/被拒绝 | 回到授权页重新「生成授权验证码」 |
+| 浏览器一直提示「代码已过期」（但重新生成后立刻输入仍如此） | 实际是同意环节失败：检查是否申请了个人账号不支持的 `Sites.Read.All`（会返回 `server_error`），或浏览器旧页面缓存；用无痕窗口重试，或改用授权码 + PKCE 链接（`http://localhost:53682` 回调） |
+| 授权成功、能列出目录（`rclone lsd` / `about` 正常），但下载文件报 `unauthenticated: Unauthenticated`（HTTP 401，内容主机 `my.microsoftpersonalcontent.com`） | Debian 自带的 rclone 1.60.1-DEV 过旧，跳转下载时仍携带 `Authorization` 头被拒；安装官方最新版 arm64 构建到 `/usr/local/bin/rclone`（`downloads.rclone.org/rclone-current-linux-arm64.zip`），并确认 `rclone_bin` 指向新版 |
+| 同步把大量视频/大文件拉下来撑爆 TF 卡 | 确认 `rclone_source` 指向的是照片目录；`build_sync_command` 已限制仅同步 jpg/jpeg/png/heic/heif 且单文件 ≤50MB |
 
 ---
 
@@ -715,6 +722,11 @@ sync_timeout: 300
 | 2026-12-17 | 删除语义 | 不设开关：OneDrive 为唯一事实源，`rclone sync` 后仅在一次同步成功时自动清理已从 OneDrive 删除的照片（本地原图、归档、缓存、DB 记录、选图队列）；同步失败不清理 |
 | 2026-12-17 | OneDrive 授权维护 | 相框使用独立 token、统一运行用户与 `--config`、所有 rclone 调用串行并同步前备份配置；识别认证失败后不删本地照片、后台提示并提供「重新授权」（粘贴 token JSON 或上传 `rclone.conf`，写入前校验/备份/600 权限，写入后自动同步验证）；可选提醒留待 M4 |
 | 2026-12-17 | 设备码一键授权 | Web 后台新增微软 Device Code Flow：页面生成验证码/授权链接并自动轮询，换取 token 后写入 rclone.conf（同步 client_id/client_secret/drive_id/drive_type）并自动验证同步；使用自建 Azure 应用（config.yaml 配置 oauth_*）；保留 token JSON 与 rclone.conf 上传作为备用方式 |
+| 2026-12-18 | 授权权限与租户 | 设备码 scope 去掉 `Sites.Read.All`（个人账号不支持，导致同意环节 `server_error`）；个人版 OneDrive 的 `oauth_tenant` 用 `consumers`（最小权限面） |
+| 2026-12-18 | rclone 版本 | Debian 自带 rclone 1.60.1-DEV 下载个人版 OneDrive 报 401 `Unauthenticated`；部署改用官方最新 arm64 构建（`/usr/local/bin/rclone`） |
+| 2026-12-18 | 同步过滤 | `rclone sync` 仅同步 jpg/jpeg/png/heic/heif（`--include` 先于 `--exclude "*"`）并限制单文件 ≤50MB，防止视频/大文件撑爆 TF 卡 |
+| 2026-12-18 | 相册目录配置 | `rclone_source` 支持 Web 后台「设置 → 浏览 OneDrive 并选择目录」逐级选择（rclone lsjson），写回 `config.yaml`（保留其他键与注释，原子写入 600），也支持手动填写；相册目录改为 `onedrive:i颖` |
+| 2026-12-18 | Web 后台补齐（v1.7） | 补齐 FR-7：概览（当前图缩略图、电量 INA219/充电、运行时长、SD 剩余、操作按钮、最近展示）、照片库（缩略图网格、筛选、启用/停用、分页）、单张调整（拖拽画布 + 旋转滑块/快捷角度 + 缩放 + 六色预览 + 保存/恢复默认/仅重刷当前图）、日志页（倒序/级别筛选/行数/下载/自动刷新）、设置页（刷新间隔、静音、选图模式、自动同步、改密、默认图上传、全部恢复默认、清空缓存、相册目录）、DB 每日轻量备份（保留 7 份）；所有写操作记审计（含操作人） |
 
 > v1.1 修订：新增单张旋转（§5.3、§5.7、§6、§7.3、AC-6）与原图归档（§4.1、§5.1、§5.11、AC-11）。
 > v1.2 修订：删除语义改为跟随 OneDrive 自动清理（§5.1、§5.9、§5.11、§7.1、AC-12），rclone 改回 `sync`；编辑操作仍保持非破坏性。
@@ -722,13 +734,14 @@ sync_timeout: 300
 > v1.4 修订：OneDrive 授权新增设备码一键授权（Device Code Flow）（§4.4、FR-1a、FR-7、§12）。
 > v1.5 修订：设备码授权支持公共客户端（`oauth_client_secret` 可选，推荐不创建客户端密码，免去 2 年密码轮换）（FR-1a、FR-7）。
 > v1.6 修订：新增 §8.4 OneDrive 应用注册与授权配置（Azure 应用注册步骤、公共客户端流、权限清单、config.yaml 示例、设备码授权操作、有效期维护、排障对照），并更新 §8.3 第 4 步与 AC-13。
+> v1.7 修订（2026-12-18）：同步仅取支持图片格式并限 50MB（FR-1）；设备码 scope 去掉 `Sites.Read.All`、个人账号租户用 `consumers`（§8.4）；补 rclone 版本排障（§8.4.6）；Web 后台补齐相册目录选择器、日志/设置/照片库/单张调整等 FR-7 全部页面（§5.7）；`ina219_address` 配置（§8.4.3）；DB 每日备份。
 
 ---
 
 ## 13. 待确认与后续可选
 
 **待确认**
-1. OneDrive 账号与具体相册文件夹路径（以及她 iPhone 上 OneDrive App 是否就绪）。
+1. OneDrive 账号与具体相册文件夹路径（已确定：个人版 OneDrive 的 `onedrive:i颖`；iPhone OneDrive App 就绪情况待确认）。
 2. 相框所在地的 2.4GHz Wi-Fi SSID / 密码 / 摆放位置（如在她家，需要能连上）。
 3. 静音时段默认 23:00–07:00 是否接受（如需调整时间点直接改设置）。
 4. 是否需要 Tailscale 以便出门在外查看后台/日志（推荐，免费）。

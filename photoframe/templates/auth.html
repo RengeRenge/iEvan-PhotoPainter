@@ -29,8 +29,11 @@
     <dd>{{ target_config }}{% if not config_exists %}（尚未创建，设备码授权会自动创建）{% endif %}</dd>
     <dt>Remote 名称</dt>
     <dd><code>[{{ remote }}]</code></dd>
-    <dt>自动同步配置</dt>
-    <dd>{% if sync_configured %}已配置 rclone_source，保存授权后会自动执行一次同步验证{% else %}未配置 rclone_source（config.yaml），保存授权后无法自动验证同步{% endif %}</dd>
+    <dt>相册目录</dt>
+    <dd>
+      {% if sync_configured %}<code>{{ rclone_source }}</code>（保存授权后会自动执行一次同步验证）
+      {% else %}未配置 rclone_source：请到 <a href="{{ url_for('folders_page') }}">设置 → 相册目录</a> 选择 OneDrive 文件夹{% endif %}
+    </dd>
   </dl>
   {% if last_sync_error %}
     <p class="error-text">错误信息：{{ last_sync_error }}</p>

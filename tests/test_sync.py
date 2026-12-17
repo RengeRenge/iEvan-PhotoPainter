@@ -84,8 +84,15 @@ class SyncCommandTest(unittest.TestCase):
         self.assertEqual(cmd[1:4], ["sync", "onedrive:Photos/相册", str(Path("/tmp/photos"))])
         self.assertIn("--config", cmd)
         self.assertIn(str(Path("/etc/rclone.conf")), cmd)
+        includes = [cmd[i + 1] for i, part in enumerate(cmd) if part == "--include"]
+        self.assertIn("*.jpg", includes)
+        self.assertIn("*.heic", includes)
+        self.assertIn("*.HEIF", includes)
         excludes = [cmd[i + 1] for i, part in enumerate(cmd) if part == "--exclude"]
-        self.assertEqual(excludes, [".*", "._*", "*.tmp", "*.part"])
+        self.assertEqual(excludes, ["*", ".*", "._*", "*.tmp", "*.part"])
+        # include 规则必须先于 --exclude "*" 出现，否则所有文件都会被排除
+        self.assertLess(cmd.index("--include"), cmd.index("--exclude"))
+        self.assertEqual(cmd[cmd.index("--max-size") + 1], "50M")
 
     def test_classify_errors(self):
         self.assertEqual(classify_rclone_error('ERROR : token expired: oauth2: "invalid_grant"'), "auth")

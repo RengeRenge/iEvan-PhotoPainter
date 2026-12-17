@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}照片库 - iEvan PhotoPainter{% endblock %}
+{% block content %}
+<h1>照片库</h1>
+<div class="toolbar">
+  <a href="{{ url_for('photos_page', filter='all') }}" class="{{ 'active' if filter == 'all' else '' }}">全部（{{ total_all }}）</a>
+  <a href="{{ url_for('photos_page', filter='enabled') }}" class="{{ 'active' if filter == 'enabled' else '' }}">已启用（{{ enabled_count }}）</a>
+  <a href="{{ url_for('photos_page', filter='disabled') }}" class="{{ 'active' if filter == 'disabled' else '' }}">已停用（{{ total_all - enabled_count }}）</a>
+  <span class="muted">当前筛选 {{ total }} 张；第 {{ page }} / {{ pages }} 页</span>
+</div>
+
+{% if photos %}
+<div class="photo-grid">
+  {% for p in photos %}
+  <div class="photo-card {{ 'current' if current_photo_id == p.id else '' }}">
+    <a href="{{ url_for('photo_detail', photo_id=p.id) }}">
+      <img class="thumb" loading="lazy" src="{{ url_for('photo_thumb', photo_id=p.id) }}" alt="{{ p.rel_path }}">
+    </a>
+    <div class="meta">
+      <div class="name" title="{{ p.rel_path }}">{{ p.rel_path }}</div>
+      <div>
+        {% if current_photo_id == p.id %}<span class="badge badge-ok">当前显示</span>{% endif %}
+        {% if p.enabled %}<span class="badge badge-muted">启用</span>{% else %}<span class="badge badge-warn">已停用</span>{% endif %}
+      </div>
+      <div>显示 {{ p.shown_count }} 次{% if p.last_shown_at %} · 上次 {{ p.last_shown_at }}{% endif %}</div>
+      <div class="row">
+        <a class="button secondary small" href="{{ url_for('photo_detail', photo_id=p.id) }}">调整</a>
+        <form method="post" action="{{ url_for('photo_toggle', photo_id=p.id) }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="filter" value="{{ filter }}">
+          <input type="hidden" name="page" value="{{ page }}">
+          <button type="submit" class="secondary small">{{ '停用' if p.enabled else '启用' }}</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+{% if pages > 1 %}
+<div class="pager">
+  {% if page > 1 %}<a href="{{ url_for('photos_page', filter=filter, page=page - 1) }}">上一页</a>{% endif %}
+  <span>第 {{ page }} / {{ pages }} 页</span>
+  {% if page < pages %}<a href="{{ url_for('photos_page', filter=filter, page=page + 1) }}">下一页</a>{% endif %}
+</div>
+{% endif %}
+{% else %}
+<p class="muted">照片库为空：请先在「设置 → 相册目录」选择 OneDrive 文件夹，再点击「立即同步 OneDrive」。</p>
+{% endif %}
+
+<p class="muted">后台不提供删除原图功能；想暂时隐藏请点「停用」（原图与归档始终保留）。要真正删除某张照片，请在 OneDrive 相册文件夹删除，相框下次同步成功后自动清理本地。</p>
+{% endblock %}

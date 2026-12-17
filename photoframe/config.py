@@ -90,6 +90,14 @@ class Paths:
         return self.data_dir / "display"
 
     @property
+    def backups_dir(self) -> Path:
+        return self.data_dir / "backups"
+
+    @property
+    def thumbs_dir(self) -> Path:
+        return self.data_dir / "thumbs"
+
+    @property
     def app_config_file(self) -> Path:
         return self.config_dir / "config.yaml"
 
@@ -101,6 +109,8 @@ class Paths:
             self.data_dir,
             self.logs_dir,
             self.config_dir,
+            self.backups_dir,
+            self.thumbs_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
 
@@ -118,6 +128,9 @@ class AppConfig:
     oauth_client_id: str = ""
     oauth_client_secret: str = ""
     oauth_tenant: str = "common"
+    # 电量计 INA219（I²C）：PhotoPainter B 实测地址 0x43（非通用 0x40）
+    ina219_address: str = "0x43"
+    ina219_bus: int = 1
 
 
 def load_app_config(path: str | Path) -> AppConfig:
@@ -148,4 +161,46 @@ def load_app_config(path: str | Path) -> AppConfig:
         oauth_client_id=values.get("oauth_client_id", ""),
         oauth_client_secret=values.get("oauth_client_secret", ""),
         oauth_tenant=values.get("oauth_tenant", "common") or "common",
+        ina219_address=values.get("ina219_address", "0x43") or "0x43",
+        ina219_bus=int(values.get("ina219_bus") or 1),
     )
+
+
+def update_app_config(path: str | Path, updates: dict[str, str]) -> None:
+    """更新 config.yaml 中指定键的值，保留其余键、注释与顺序；原子写入。
+
+    仅支持单行平铺 `key: value` 配置；值会写成双引号字符串（拒绝换行与双引号）。
+    """
+    path = Path(path)
+    for key, value in updates.items():
+        if not key or any(ch in key for ch in ":#\n\r"):
+            raise ValueError(f"config.yaml 键名非法: {key!r}")
+        if any(ch in str(value) for ch in "\n\r\""):
+            raise ValueError(f"config.yaml 键 {key} 的值不能包含换行或双引号")
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    pending = dict(updates)
+    out: list[str] = []
+    for raw_line in lines:
+        stripped = raw_line.split("#", 1)[0].strip()
+        key = stripped.split(":", 1)[0].strip() if ":" in stripped else ""
+        if key and key in pending:
+            out.append(f'{key}: "{pending.pop(key)}"')
+        else:
+            out.append(raw_line)
+    for key, value in pending.items():
+        out.append(f'{key}: "{value}"')
+    text = "\n".join(out) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    if os.name != "nt":
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:  # pragma: no cover
+            pass
+    os.replace(tmp, path)
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:  # pragma: no cover
+            pass

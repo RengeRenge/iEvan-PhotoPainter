@@ -21,12 +21,14 @@ from typing import Any, Callable, Sequence
 logger = logging.getLogger(__name__)
 
 SYNC_EXCLUDES: tuple[str, ...] = (".*", "._*", "*.tmp", "*.part")
-# 只同步照片：相机胶卷里通常混有视频（单个可达数百 MB），全量镜像会撑爆 TF 卡
+# 只同步支持的图片格式（FR-2）：相机胶卷里常混有视频/动图（单个可达数百 MB），全量镜像会撑爆 TF 卡。
+# rclone 过滤规则按出现顺序匹配，--include 必须在 --exclude "*" 之前。
 SYNC_INCLUDES: tuple[str, ...] = (
-    "*.jpg", "*.jpeg", "*.png", "*.heic", "*.webp", "*.bmp",
-    "*.JPG", "*.JPEG", "*.PNG", "*.HEIC", "*.WEBP", "*.BMP",
+    "*.jpg", "*.jpeg", "*.png", "*.heic", "*.heif",
+    "*.JPG", "*.JPEG", "*.PNG", "*.HEIC", "*.HEIF",
 )
-SYNC_MAX_SIZE = "25M"
+# 单文件大小上限与 FR-2 一致（50MB），超过的跳过（由 rclone 过滤）
+SYNC_MAX_SIZE = "50M"
 DEFAULT_REMOTE = "onedrive"
 DEFAULT_TIMEOUT = 300
 

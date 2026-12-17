@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -249,3 +250,30 @@ class Database:
             "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (int(limit),)
         ).fetchall()
         return [dict(row) for row in rows]
+
+    # ---- 数据库轻量备份（FR-11：每次同步/刷新后备份，保留最近 7 份）----
+    def backup_database(
+        self,
+        backups_dir: str | Path,
+        keep: int = 7,
+        now: datetime | None = None,
+    ) -> Path:
+        """用 SQLite 在线备份 API 备份到 backups_dir/photoframe-YYYYMMDD.db，保留最近 keep 份。"""
+        backups_dir = Path(backups_dir)
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        stamp = (now or datetime.now()).strftime("%Y%m%d")
+        dest = backups_dir / f"photoframe-{stamp}.db"
+        tmp = dest.with_name(dest.name + ".tmp")
+        dst = sqlite3.connect(str(tmp))
+        try:
+            self.conn.backup(dst)
+        finally:
+            dst.close()
+        os.replace(tmp, dest)
+        existing = sorted(backups_dir.glob("photoframe-*.db"))
+        for old in existing[: max(0, len(existing) - max(1, keep))]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return dest
