@@ -21,6 +21,12 @@ from typing import Any, Callable, Sequence
 logger = logging.getLogger(__name__)
 
 SYNC_EXCLUDES: tuple[str, ...] = (".*", "._*", "*.tmp", "*.part")
+# 只同步照片：相机胶卷里通常混有视频（单个可达数百 MB），全量镜像会撑爆 TF 卡
+SYNC_INCLUDES: tuple[str, ...] = (
+    "*.jpg", "*.jpeg", "*.png", "*.heic", "*.webp", "*.bmp",
+    "*.JPG", "*.JPEG", "*.PNG", "*.HEIC", "*.WEBP", "*.BMP",
+)
+SYNC_MAX_SIZE = "25M"
 DEFAULT_REMOTE = "onedrive"
 DEFAULT_TIMEOUT = 300
 
@@ -95,10 +101,13 @@ def build_sync_command(
     rclone_bin: str = "rclone",
     config_path: Path | None = None,
 ) -> list[str]:
-    """构建 rclone sync 参数：镜像同步 + 排除隐藏/临时文件 + 显式 --config。"""
+    """构建 rclone sync 参数：镜像同步、只取照片、排除隐藏/临时文件、显式 --config。"""
     cmd = [rclone_bin, "sync", source, str(dest_dir)]
     if config_path is not None:
         cmd += ["--config", str(config_path)]
+    for pattern in SYNC_INCLUDES:
+        cmd += ["--include", pattern]
+    cmd += ["--exclude", "*", "--max-size", SYNC_MAX_SIZE]
     for pattern in SYNC_EXCLUDES:
         cmd += ["--exclude", pattern]
     return cmd
