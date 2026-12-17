@@ -99,6 +99,24 @@
 - Python 3 运行环境；依赖：`Flask`、`Pillow`、`pillow-heif`、`numpy`、`spidev`、`gpiozero`/`lgpio`、`smbus2`（或等价 I²C 库）、`rclone`、`avahi-daemon`（mDNS）。
 - 屏幕驱动复用微雪官方例程 `RPi_Zero_PhotoPainter/7in3_e-Paper_E`（型号 `epd7in3e`）的 Python 实现，随项目 vendor 至 `app/epd/`。
 
+#### 3.3.1 网络配置（多网络、优先级、兜底热点）
+
+- 网络由 NetworkManager 管理（Bookworm 默认），可保存多个 Wi-Fi；开机或断线后自动在「已保存且当前可用」的网络中择一连入，行为与手机一致。
+- 首个网络由 Imager 预配置写入；其余网络在设备上追加即可，不需要重烧系统：
+
+  ```bash
+  sudo nmcli device wifi connect "<SSID>" password "<密码>"   # 新增并立即连接
+  nmcli -f NAME,TYPE,AUTOCONNECT connection show              # 已保存的网络列表
+  nmcli -f NAME,DEVICE connection show --active               # 当前在用哪个
+  sudo nmcli connection delete "<SSID>"                       # 删除某个网络
+  ```
+
+- 多个网络同时可用时按优先级选择（值大者优先）：`connection.autoconnect-priority`，建议家庭 Wi-Fi 设 10、手机热点设 0。
+- 隐藏 SSID 需显式允许主动扫描：`sudo nmcli connection modify "<SSID>" wifi.hidden yes`。
+- 硬件限制：Zero 2 W 仅支持 2.4GHz，5GHz 的配置可以保存但永远无法连上；国家码 CN 由 Imager「本地化」一次性写入，不随单个连接设置。
+- mDNS 兜底：酒店/公司/商场等网络的客户端隔离（AP isolation）或 mDNS 屏蔽会导致 `ievan.local` 解析失败，此时改用本节串口控制台排障，或按当时分配到 IP 直连 `http://<IP>:8080`。
+- 兜底热点（默认不启用）：可配置为「连续 N 分钟无任何已知网络可连」时自动开启 `ievan-setup` 热点，供手机接入后台现场换网。属运维便利项，M1 不实现，记入 §13。
+
 ### 3.4 主机名与访问地址（已定）
 
 - 系统主机名：`ievan`（Linux/NetBIOS 主机名规范要求为小写字母、数字、连字符）。
@@ -713,4 +731,5 @@ sync_timeout: 300
 - 手机网页上传通道（不经过 OneDrive，作为国内网络不稳时的备用入口）。
 - 「上传后立即显示这张」「照片标题/日期角标」。
 - 用用户服务器做二级备份或外网入口。
+- 无网络时自动开启兜底热点（`ievan-setup`），用于现场换网/排障（见 §3.3.1）。
 - 多设备管理。
