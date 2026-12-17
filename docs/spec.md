@@ -3,9 +3,9 @@
 | 项目 | 内容 |
 |---|---|
 | 项目名 | iEvan PhotoPainter |
-| 版本 | v1.2（需求基线） |
+| 版本 | v1.3（需求基线） |
 | 日期 | 2026-12-17 |
-| 状态 | 需求已确认，待开发 |
+| 状态 | 开发中（M1 已完成） |
 | 硬件 | Waveshare RPi Zero PhotoPainter（SKU 33137，PhotoPainter B）+ Raspberry Pi Zero 2 W |
 | 访问地址 | `http://ievan.local:8080`（主机名 `ievan`，详见 §3.4） |
 
@@ -161,8 +161,8 @@
 | 组件 | 职责 |
 |---|---|
 | `photoframe.web` | Flask Web 后台 + 静态页面，常驻服务 |
-| `photoframe.cli` | 任务入口：`refresh`（完整流程）、`sync`、`next`、`convert`、`simulate` |
-| `photoframe.sync` | 封装 rclone：`sync` 镜像 OneDrive → 本地，解析结果，超时与错误处理；仅同步成功时触发本地删除清理 |
+| `photoframe.cli` | 任务入口：`refresh`（完整流程）、`sync`、`next`、`convert`、`simulate`、`auth` |
+| `photoframe.sync` | 封装 rclone：`sync` 镜像 OneDrive → 本地，解析结果，超时与错误处理；OneDrive 授权维护（错误识别、配置备份、写入新 token）；仅同步成功时触发本地删除清理 |
 | `photoframe.library` | 扫描本地照片、HEIC 解码、入库、哈希去重、原图归档（`archive/`）；源删除后清理归档/缓存/记录 |
 | `photoframe.render` | 旋转 + 裁剪/缩放 + 六色抖动转码 + 缓存；六色模拟预览（只读原图归档，绝不写回） |
 | `photoframe.selector` | 洗牌轮播选图、历史记录、空库兜底 |
@@ -187,9 +187,14 @@
 ├── cache/                   # 转码缓存 BMP（可随时清空重建）
 ├── data/photoframe.db       # SQLite
 ├── logs/photoframe.log      # 运行日志（轮转）
-└── config/config.yaml       # 非敏感配置
-~/.config/rclone/rclone.conf # OneDrive token（权限 600）
+└── config/config.yaml       # 非敏感配置（含 rclone 可执行文件、remote:相册目录 等）
+~/.config/rclone/rclone.conf # 相框专用的 OneDrive 授权 token（权限 600，运行用户可写）
+~/.config/rclone/rclone.conf.bak # 重新授权/写入前的上一份配置备份（权限 600）
 ```
+
+- **授权独立性**：相框使用自己单独的 OneDrive 授权 token，**不与开发 PC 或其他设备共用同一份 `rclone.conf`**（微软会轮换 refresh token，多端共用会互相失效）。
+- 运行相框任务与 Web 后台的用户必须是同一个（对 `rclone.conf` 有读写权限），并显式传入同一个 `--config` 路径，确保 rclone 刷新后的新 token 能写回。
+- 建议在 Azure 免费注册自有应用并使用自定义 `client_id`（rclone `Making your own client_id`），避免与所有用户共用 rclone 默认 client_id 带来的限流/策略变化风险。
 
 ---
 
@@ -208,6 +213,22 @@
 - 同名文件内容发生变化时：新内容作为当前版本入库与归档，旧版本归档与缓存（不再被任何照片引用）一并清理。
 - 入库时把原图原样复制到 `archive/`（内容寻址，只读）；后续所有转码只读归档原图。
 - 不把 OneDrive 凭证暴露给 Web 前端；`rclone.conf` 权限 600。
+
+**OneDrive 授权维护（FR-1a）**：
+
+- rclone 每次调用都会自动用 refresh token 续期并把新 token 写回 `rclone.conf`；因此：
+  - `rclone.conf` 必须对运行用户可写、权限 600，且所有任务（定时刷新、后台手动同步、重新授权）使用同一用户和同一 `--config` 路径；
+  - **每次同步前先备份当前 `rclone.conf`** 为 `rclone.conf.bak`（覆盖式保留最近一份，权限 600），防止并发/异常写坏配置；所有 rclone 调用与刷新任务共用同一把文件锁串行执行，禁止并发写配置；
+  - 不与其他设备共用同一份 token（多端共用会因 refresh token 轮换导致 `invalid_grant`）。
+- **认证失败识别**：rclone 退出非 0 且 stderr 命中认证类错误（`invalid_grant`、`token expired`、`Unauthenticated`、`invalid_client`、`unauthorized`、`401` 等）时，标记 `sync_auth_failed=1` 并记录脱敏后的错误摘要；仍按同步失败处理：**不执行任何本地删除**，继续使用本地照片轮播。
+- **重新授权（无需 SSH/串口）**：
+  - 在任意一台电脑上执行 `rclone authorize "onedrive"`，把输出的 token JSON 粘贴到 Web 后台「OneDrive 授权」页（或上传完整的 `rclone.conf`）；
+  - 服务端校验输入格式（token JSON 必须为对象且包含 `access_token`、`refresh_token`、`expiry`），合并进现有 remote 段（不破坏 `client_id` / `drive_id` 等其他字段）或校验后整份替换；
+  - 写入前自动备份旧配置，原子写入并设权限 600；**token 内容不回显到页面、不写入日志**；
+  - 保存后自动执行一次同步验证：成功则清除 `sync_auth_failed` 并更新同步状态，失败则保留错误信息供排查；
+  - CLI 等价入口：`photoframe auth --token-file <json>`（或 `--token-json`、`--config-file`），见 §8.1。
+- 系统时间需正确（NTP 优先、RTC 兜底），避免 token 时间校验失败。
+- （可选，M4）连续同步失败或授权失效时通过飞书/邮件提醒管理员。
 
 ### 5.2 FR-2 图片格式与预处理
 
@@ -270,11 +291,12 @@
 
 | 页面/模块 | 需求 |
 |---|---|
-| 概览/设备状态 | 当前显示照片 thumb、下次刷新时间（已按静音规则计算）、上次同步时间与结果、电量电压/充电状态（INA219）、系统运行时长、SD 卡剩余空间 |
+| 概览/设备状态 | 当前显示照片 thumb、下次刷新时间（已按静音规则计算）、上次同步时间与结果、**OneDrive 授权状态（正常/已失效）与脱敏错误摘要**、电量电压/充电状态（INA219）、系统运行时长、SD 卡剩余空间 |
 | 照片库 | 网格缩略图；显示启用/停用、显示次数、上次显示时间、当前显示标记；支持启用/停用、筛选；**不提供删除原图的破坏性操作**（想隐藏照片用「停用」，本地原图与归档始终保留） |
 | 单张调整 | 画布拖拽 + 缩放条 + 旋转（0/90/180/270 快捷 + 任意角度）+ 六色模拟预览；保存（更新旋转/裁剪参数并失效缓存）；恢复默认；「仅重刷当前图」；所有调整只写数据库参数，不修改原图 |
 | 批量/重置 | 设置页提供「全部照片恢复默认调整」（保留启用状态），同样是非破坏、可逆操作 |
 | 操作 | `立即刷新`（完整流程，含同步与选下一张）、`换下一张`（不等同步，直接选下一张）、`立即同步 OneDrive`、`重新转码`（清本图缓存并重建） |
+| OneDrive 授权 | 显示授权状态（正常/已失效）、最后成功同步时间与错误摘要；「重新授权」表单：粘贴 `rclone authorize "onedrive"` 输出的 token JSON（合并进现有 remote）或上传完整 `rclone.conf`；保存前校验格式、自动备份旧配置并设权限 600；保存后自动执行一次同步验证并更新状态；页面与日志均不回显 token |
 | 日志 | 按时间倒序展示最近日志（默认 300 行，可调），按级别筛选（INFO/WARN/ERROR），支持下载完整日志；自动刷新按钮 |
 | 设置 | 刷新间隔（默认 4 小时，≥1）、静音时段（默认 23:00–07:00）、选图模式（洗牌/纯随机）、自动同步开关、后台账号密码修改、默认图上传/更换 |
 
@@ -292,6 +314,7 @@
 | 场景 | 行为 |
 |---|---|
 | 断网 / OneDrive 同步失败 | 用本地已有照片继续轮播；日志记录并后台醒目提示最后成功同步时间；后台照片库仍可用；**不执行任何本地删除** |
+| OneDrive 授权失效 | 识别为认证失败并置 `sync_auth_failed=1`；不删除本地照片/归档/缓存，继续本地轮播；后台红字提示「OneDrive 授权已失效」并提供「重新授权」入口；重新授权并同步成功后自动清除提示 |
 | OneDrive 端删除照片 | 下一次同步成功（rclone 退出码 0）后，自动删除本地原图、归档、缓存与数据库记录，并从选图队列移除；同步失败则暂不删除，待下次成功同步再清理 |
 | 照片目录为空 / 全部停用 | 显示默认图并记日志；不崩溃 |
 | 单张转码失败 | 自动跳到下一张候选并记录错误 |
@@ -366,7 +389,9 @@ CREATE TABLE state (
   value TEXT NOT NULL
 );
 -- 常用 key：current_photo_id, last_shown_photo_id, bag(json id 数组),
---           last_sync_at, last_sync_result, last_refresh_at
+--           last_sync_at, last_sync_result, last_sync_duration,
+--           last_sync_error_type(空|auth|timeout|other), last_sync_error(脱敏摘要),
+--           sync_auth_failed(0|1), last_refresh_at
 
 -- 设置
 CREATE TABLE settings (
@@ -452,6 +477,7 @@ return bmp
 | `photoframe next` | 选下一张并刷屏（不强制同步） |
 | `photoframe convert <rel_path>` | 单张转码到缓存并输出结果路径 |
 | `photoframe simulate [--photo X]` | PC 模拟模式：不连屏幕，输出转码 BMP 与预览 PNG |
+| `photoframe auth --token-file X` | 将 `rclone authorize "onedrive"` 得到的 token JSON 写入 `rclone.conf`（备份旧配置、权限 600、支持 `--token-json` / `--config-file` / `--rclone-config` / `--remote`） |
 | `photoframe web [--port 8080]` | 启动 Web 后台（开发用；生产用 systemd） |
 
 ### 8.2 systemd 单元（部署在 `/etc/systemd/system/`）
@@ -548,6 +574,7 @@ WantedBy=timers.target
 | AC-10 | 断电重启后：屏幕保留原图、时间正确（RTC/NTP）、选图队列与设置不丢 |
 | AC-11 | 对任意照片执行旋转/裁剪/缩放/停用/恢复、清空转码缓存后：`archive/` 中原图哈希与内容始终不变，缓存可从归档完整重建，裁剪/旋转等设置不丢失 |
 | AC-12 | 在 OneDrive 删除一张照片后：下一次同步成功会自动清理该照片的本地原图、归档、缓存与记录，它不再参与选图；若该次同步失败/断网，本地照片与归档保持不变，待下次成功同步再清理 |
+| AC-13 | 当 `rclone.conf` 中的 token 失效时：同步失败但本地照片/归档不删除且继续轮播，后台醒目提示「OneDrive 授权已失效」并显示最后成功同步时间；通过后台「重新授权」粘贴新的 token JSON（或上传 `rclone.conf`）后自动同步成功、提示消除；页面与日志中不出现 token |
 
 ---
 
@@ -556,8 +583,8 @@ WantedBy=timers.target
 | 阶段 | 内容 | 前置条件 |
 |---|---|---|
 | M1 | PC 模拟骨架：项目结构、选图器、六色转码 + 预览、CLI `simulate`、单元测试 | 无（不依赖硬件） |
-| M2 | 设备端：刷屏驱动适配（PWR=GPIO27）、rclone 同步、systemd 服务/timer 实机验证 | 读卡器、电源、2.4G Wi-Fi |
-| M3 | Web 后台完整功能（照片库、旋转/裁剪预览、设备状态、操作、日志、设置）+ 验收 AC-1~AC-12 | M2 |
+| M2 | 设备端：rclone 同步与授权维护（认证失败识别、配置备份、重新授权写入）、照片库入库/归档/清理、转码缓存、刷新管线与调度、刷屏驱动适配（PWR=GPIO27）、systemd 服务/timer 实机验证 | 读卡器、电源、2.4G Wi-Fi（离线部分已完成，实机刷屏待硬件） |
+| M3 | Web 后台完整功能（照片库、旋转/裁剪预览、设备状态、操作、日志、设置、OneDrive 授权/重新授权页面）+ 验收 AC-1~AC-13 | M2 |
 | M4 | 送礼收尾：默认纪念图、Tailscale 外网访问、可选升级项 | M3 |
 
 ---
@@ -575,9 +602,11 @@ WantedBy=timers.target
 | 2026-12-17 | 旋转 | 后台支持单张旋转（0/90/180/270 快捷 + 任意角度），旋转后按填充模式裁剪，纳入缓存键与六色预览 |
 | 2026-12-17 | 非破坏性 | 编辑（旋转/裁剪/缩放/停用）只存参数、不改原图；归档只读；后台不提供删除按钮；缓存可重建 |
 | 2026-12-17 | 删除语义 | 不设开关：OneDrive 为唯一事实源，`rclone sync` 后仅在一次同步成功时自动清理已从 OneDrive 删除的照片（本地原图、归档、缓存、DB 记录、选图队列）；同步失败不清理 |
+| 2026-12-17 | OneDrive 授权维护 | 相框使用独立 token、统一运行用户与 `--config`、所有 rclone 调用串行并同步前备份配置；识别认证失败后不删本地照片、后台提示并提供「重新授权」（粘贴 token JSON 或上传 `rclone.conf`，写入前校验/备份/600 权限，写入后自动同步验证）；可选提醒留待 M4 |
 
 > v1.1 修订：新增单张旋转（§5.3、§5.7、§6、§7.3、AC-6）与原图归档（§4.1、§5.1、§5.11、AC-11）。
 > v1.2 修订：删除语义改为跟随 OneDrive 自动清理（§5.1、§5.9、§5.11、§7.1、AC-12），rclone 改回 `sync`；编辑操作仍保持非破坏性。
+> v1.3 修订：补充 OneDrive 授权维护与后台重新授权（§4.4、FR-1a、FR-7、FR-9、§6、§8.1、AC-13、M2/M3）。
 
 ---
 
