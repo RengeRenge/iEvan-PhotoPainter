@@ -1,0 +1,598 @@
+# iEvan PhotoPainter 软件规格说明书（Spec）
+
+| 项目 | 内容 |
+|---|---|
+| 项目名 | iEvan PhotoPainter |
+| 版本 | v1.2（需求基线） |
+| 日期 | 2026-12-17 |
+| 状态 | 需求已确认，待开发 |
+| 硬件 | Waveshare RPi Zero PhotoPainter（SKU 33137，PhotoPainter B）+ Raspberry Pi Zero 2 W |
+| 访问地址 | `http://ievan.local:8080`（主机名 `ievan`，详见 §3.4） |
+
+---
+
+## 1. 项目概述与目标
+
+送给女朋友的「在一起 100 天」纪念日礼物：一台 7.3 英寸六色水墨屏电子相框，用于长期展示她的照片。
+
+核心目标：
+
+1. **方便导入**：她只需要把照片放进 OneDrive 的共享相册文件夹（iPhone 使用 OneDrive App），相框自动从互联网同步到本地。
+2. **自动轮播**：每 4 小时随机展示一张照片；夜间静音不刷新。
+3. **可控可查**：相框本机提供 Web 后台，用于管理照片（启用/停用、单张旋转与裁剪/缩放）、查看设备状态和日志，并可手动触发刷新等操作。
+4. **送礼友好**：默认「填充」裁剪（类似 Windows 桌面壁纸填充），后台可对单张照片单独调整旋转、缩放与裁剪位置，并预览六色水墨屏效果。
+5. **非破坏性编辑**：只要照片还在 OneDrive，本地始终保留原图归档；旋转/裁剪/缩放等调整只存参数、不改原图；照片以 OneDrive 为准，OneDrive 删除后下一次成功同步自动清理本地。
+
+---
+
+## 2. 范围
+
+### 2.1 本期范围（In Scope）
+
+- 相框设备端完整软件：OneDrive 同步、选图、六色转码、刷屏、定时任务、日志、状态采集。
+- 本机 Web 后台：登录、照片库、单张旋转/裁剪/缩放与六色预览、设备状态、操作按钮、日志、设置。
+- 原图本地归档备份与非破坏性编辑保证（见 §5.11）。
+- 开发期 PC 模拟运行模式（无硬件即可跑通全流程）。
+- systemd 服务与 timer 部署。
+
+### 2.2 非目标（Out of Scope）
+
+- 手机 App、账号体系、多用户/家庭共享。
+- 独立服务器端后台（主链路不依赖用户服务器，见 §4.3）。
+- 手机网页上传通道（保留为后续可选扩展，见 §13）。
+- 在线文字生成图片（AI 模型）等与轮播无关的功能。
+- 电池续航优化策略（设备默认常插电，见 §3.6）。
+
+---
+
+## 3. 硬件与系统约束
+
+### 3.1 设备参数
+
+| 项 | 值 |
+|---|---|
+| 屏幕 | 7.3inch e-Paper (E)，E Ink Spectra 6（E6）六色 |
+| 分辨率 | 800 × 480（横向） |
+| 颜色 | 黑、白、红、黄、蓝、绿（6 色），2 级灰度 |
+| 全屏刷新 | 约 12 秒，过程中闪烁属正常 |
+| 主控 | Raspberry Pi Zero 2 W（4 核，512MB RAM） |
+| 无线 | **仅 2.4GHz Wi-Fi**，不支持 5GHz |
+| RTC | DS3231（I²C，地址 `0x68`） |
+| UPS/电量计 | INA219（I²C，地址 `0x40`），3.7V 锂电池（PH2.0） |
+| 供电 | USB Type-C 输入 5V；电池开关仅控制整机供电，不影响充电 |
+| 存储 | TF 卡（64GB），Zero 2W 无板载存储 |
+
+> 水墨屏断电后仍保持最后显示的画面，因此「屏幕上有图」不能作为刚开机或刷新成功的证据；必须观察到刷新过程（约 12 秒闪烁）或图片发生变化。
+
+### 3.2 GPIO 引脚对应（板内已连通，用于核对与排查）
+
+| 墨水屏信号 | BCM 编号 | 40Pin 物理脚 |
+|---|---|---|
+| VCC | 3.3V | 3.3V（pin 1 / 17） |
+| GND | GND | GND（pin 6 / 9 / 14 等） |
+| DIN | GPIO10 (MOSI) | 19 |
+| CLK | GPIO11 (SCLK) | 23 |
+| CS | GPIO8 (CE0) | 24 |
+| DC | GPIO25 | 22 |
+| RST | GPIO17 | 11 |
+| BUSY | GPIO24 | 18 |
+| **PWR** | **GPIO27** | **13** |
+
+- ⚠️ **PWR = GPIO27**，与微雪通用墨水屏例程不同；直接复用通用 demo 时必须修改代码。
+- 3Pin 串口调试口：TX = GPIO14（物理脚 8）、RX = GPIO15（物理脚 10）、GND（物理脚 6）。接 CH343 USB-UART 小板时：`板 TX → 小板 RXD`、`板 RX → 小板 TXD`、`GND ↔ GND`，不接 VCC，小板跳帽拨 3.3V。
+- I²C：SDA = GPIO2（pin 3）、SCL = GPIO3（pin 5），板内连接 DS3231 与 INA219。
+
+### 3.3 操作系统与系统配置
+
+- **Raspberry Pi OS Lite (64-bit)**（Bookworm），烧录至 TF 卡。
+- boot 分区 `config.txt` 需包含：
+
+  ```
+  enable_uart=1
+  dtparam=spi=on
+  dtparam=i2c_arm=on
+  ```
+
+- `cmdline.txt` 同一行末尾追加：`console=serial0,115200`。
+- 串口控制台用于兜底排障；设备名 `/dev/ttyS0`（mini UART），不是 `/dev/ttyAMA0`。
+- 通过 Raspberry Pi Imager 预配置 Wi-Fi（2.4GHz，国家 CN）、SSH、用户名密码、时区 `Asia/Shanghai`。
+- Python 3 运行环境；依赖：`Flask`、`Pillow`、`pillow-heif`、`numpy`、`spidev`、`gpiozero`/`lgpio`、`smbus2`（或等价 I²C 库）、`rclone`、`avahi-daemon`（mDNS）。
+- 屏幕驱动复用微雪官方例程 `RPi_Zero_PhotoPainter/7in3_e-Paper_E`（型号 `epd7in3e`）的 Python 实现，随项目 vendor 至 `app/epd/`。
+
+### 3.4 主机名与访问地址（已定）
+
+- 系统主机名：`ievan`（Linux/NetBIOS 主机名规范要求为小写字母、数字、连字符）。
+- Web 后台地址：**`http://ievan.local:8080`**（iOS/macOS/Windows 10+ 通过 mDNS/Bonjour 直接解析）。
+- 用户手输 `http://iEvan:8080` 也可以：DNS 与浏览器对主机名大小写不敏感，实际等价于 `ievan`。但普通家用路由器默认不会把主机名 `ievan` 注册为 DNS，所以**建议统一使用 `http://ievan.local:8080`**。
+- 若希望不带 `.local` 也能访问：在路由器设置静态 DHCP/DNS 映射 `ievan → 相框局域网 IP`，或在访问端 hosts 文件加一行（或使用 Tailscale MagicDNS）。
+- Web 服务监听 `0.0.0.0:8080`（局域网可访问），需登录（见 §5.7）。
+
+### 3.5 配件与物料清单
+
+| 物料 | 用途 | 状态 |
+|---|---|---|
+| TF 卡读卡器（或带 microSD 槽的电脑） | 首次烧录系统（一次性） | ⚠️ 待准备 |
+| 5V/2.5A 以上 Type-C 电源头 + 线 | 相框常供电 | 待确认 |
+| 7.3" 相框本体（含 Zero 2W、64GB TF 卡） | 主机 | 已购（预装，TF 卡出厂无系统） |
+| 3Pin 串口线 + CH343 USB-UART 小板 | 串口调试 | 套装自带，已验证回环正常 |
+| 锂电池（PH2.0 3.7V）+ RTC 电池（SH1.0 3V） | 可选；常插电场景非必需 | 待确认套装是否含 |
+| 相框所在地的 2.4GHz Wi-Fi | 同步 OneDrive | ⚠️ 待提供 SSID/密码 |
+
+### 3.6 供电与刷新节奏（已定）
+
+- **常插电**：Type-C 5V 常供电，不需要低电量关机策略。
+- 每 4 小时整点触发：`00:00 / 04:00 / 08:00 / 12:00 / 16:00 / 20:00`。
+- **夜间静音时段**：默认 `23:00–07:00`，落在静音时段内的触发点（00:00、04:00）**跳过、不补刷**；因此每天实际刷新 4 次（08/12/16/20 点）。
+- 手动操作（立即刷新、换下一张等）不受静音时段限制。
+- 时间基准：NTP 联网校时，DS3231 RTC 在断网时兜底。
+
+---
+
+## 4. 总体架构
+
+### 4.1 数据流
+
+```
+她的 iPhone（OneDrive App → 共享相册文件夹）
+                │  OneDrive 云端同步
+                ▼
+        OneDrive 相册文件夹
+                │  相框内 rclone sync（出站 HTTPS，镜像 OneDrive，每次刷新前执行）
+                ▼
+┌──────────────────── Raspberry Pi Zero 2 W（相框内）────────────────────┐
+│  /opt/photoframe/photos    OneDrive 拉取区（原图，应用只读）              │
+│  /opt/photoframe/archive   原图归档（按 sha256 内容寻址，随源删除清理）    │
+│  /opt/photoframe/cache     转码缓存（800×480 六色 BMP，可重建）           │
+│  /opt/photoframe/data      photoframe.db（SQLite）                      │
+│  /opt/photoframe/logs      运行日志                                     │
+│                                                                         │
+│  Web 后台（Flask :8080）        定时刷新任务（systemd timer / 手动触发）   │
+│   ├ 照片库 / 单张旋转裁剪 / 预览  ├ 静音时段判断                          │
+│   ├ 设备状态 / 操作按钮           ├ rclone sync                         │
+│   └ 日志 / 设置                  ├ 选图（洗牌轮播）                       │
+│                                  ├ 转码（六色 + 旋转 + 裁剪）             │
+│                                  ├ 刷屏（epd7in3e，PWR=GPIO27）           │
+│                                  └ 记录状态与日志                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### 4.2 设备内组件
+
+| 组件 | 职责 |
+|---|---|
+| `photoframe.web` | Flask Web 后台 + 静态页面，常驻服务 |
+| `photoframe.cli` | 任务入口：`refresh`（完整流程）、`sync`、`next`、`convert`、`simulate` |
+| `photoframe.sync` | 封装 rclone：`sync` 镜像 OneDrive → 本地，解析结果，超时与错误处理；仅同步成功时触发本地删除清理 |
+| `photoframe.library` | 扫描本地照片、HEIC 解码、入库、哈希去重、原图归档（`archive/`）；源删除后清理归档/缓存/记录 |
+| `photoframe.render` | 旋转 + 裁剪/缩放 + 六色抖动转码 + 缓存；六色模拟预览（只读原图归档，绝不写回） |
+| `photoframe.selector` | 洗牌轮播选图、历史记录、空库兜底 |
+| `photoframe.display` | 刷屏驱动封装（真实 EPD / PC 模拟屏） |
+| `photoframe.device` | INA219 电量、RTC 时间等设备状态读取 |
+| `photoframe.storage` | SQLite 访问、设置项、状态键值 |
+
+### 4.3 与用户服务器的关系
+
+- 主链路**不依赖**用户服务器；相框直接连 OneDrive 与本地后台。
+- 用户服务器可留作后续扩展（如二级备份、额外图片源），本期不接入。
+- 外网访问后台/SSH 的推荐方式：相框与手机/电脑都安装 **Tailscale**（免费），通过内网 IP 或 MagicDNS 访问 `http://ievan:8080`；无需公网 IP、端口映射或修改服务器。
+
+### 4.4 运行环境与目录
+
+```
+/opt/photoframe/
+├── app/                     # 项目代码（含 vendored 官方 epd 驱动）
+├── venv/                    # Python 虚拟环境
+├── photos/                  # rclone sync 镜像（原图，应用只读）
+├── archive/                 # 原图归档：<sha256前2位>/<sha256>.<ext>（与 OneDrive 照片对应）
+├── cache/                   # 转码缓存 BMP（可随时清空重建）
+├── data/photoframe.db       # SQLite
+├── logs/photoframe.log      # 运行日志（轮转）
+└── config/config.yaml       # 非敏感配置
+~/.config/rclone/rclone.conf # OneDrive token（权限 600）
+```
+
+---
+
+## 5. 功能需求
+
+### 5.1 FR-1 OneDrive 同步
+
+- 使用 `rclone sync <remote:相册目录> /opt/photoframe/photos`（镜像同步，OneDrive 是唯一事实源），每次定时任务开始前执行一次；后台可关闭自动同步或手动触发。
+- 同步参数需排除隐藏文件与临时文件：`--exclude ".*"`、`--exclude "._*"`、`--exclude "*.tmp"`、`--exclude "*.part"`（避免 macOS/同步中的临时文件引发问题）。
+- 单次同步超时默认 300 秒；失败不阻塞后续选图与刷屏。
+- 记录并展示：上次同步时间、成功/失败、耗时、失败原因（后台红字提示）。
+- 同步完成后比对本地照片：
+  - **新增文件**：经哈希去重后入库并生成缩略图；
+  - **OneDrive 端删除或改名**：rclone sync 会把 `photos/` 中对应文件删除；随后自动清理该照片的归档（若没有其他照片引用同一 `content_hash`）、对应转码缓存、数据库记录及选图队列中的 id。若被删的是当前显示照片，屏幕上会保留到下一次刷新（水墨屏物理特性），下一次刷新自动换成其他照片；
+  - 清理**仅在一次同步成功完成（rclone 退出码 0）后执行**；同步失败、超时或中断时不执行任何本地删除，避免网络异常误删。
+- 同名文件内容发生变化时：新内容作为当前版本入库与归档，旧版本归档与缓存（不再被任何照片引用）一并清理。
+- 入库时把原图原样复制到 `archive/`（内容寻址，只读）；后续所有转码只读归档原图。
+- 不把 OneDrive 凭证暴露给 Web 前端；`rclone.conf` 权限 600。
+
+### 5.2 FR-2 图片格式与预处理
+
+- 支持格式：`jpg / jpeg / png / heic / heif`。
+- iOS 常见情况处理：
+  - HEIC/HEIF 由 `pillow-heif` 解码（服务器/相框本地解码）；
+  - EXIF Orientation 必须应用（手机照片方向正确）；
+  - Display P3/广色域转 sRGB 后再量化；
+  - Live Photo 只取静态照片部分（`.HEIC`），同名 `.MOV` 忽略；
+  - 删除照片中的 GPS 等 EXIF 不进入展示环节（不对外展示原图）。
+- 不支持或损坏的文件：跳过、记录日志，不参与选图。
+- 单文件大小上限 50MB；超限跳过并记日志。
+
+### 5.3 FR-3 六色转码与裁剪规则
+
+- 输出：800×480、24-bit BMP，颜色限定为 E6 官方六色调色板（黑/白/红/黄/蓝/绿），由官方 `epd7in3e` 驱动可直接刷屏。
+- 抖动算法：Floyd–Steinberg 误差扩散（与官方六色转换工具效果对齐；调色板 RGB 与驱动颜色编码的映射集中在 `app/render/palette.py`，用官方工具输出样图做回归校验）。
+- **处理顺序固定**：解码 + EXIF 方向 → 旋转 → 填充裁剪（缩放/定位） → 六色抖动。
+- **旋转**（单张设置，Web 后台可调）：
+  - `rotation`：顺时针旋转角度（度），范围 0–359.9，默认 0；
+  - 提供 0° / 90° / 180° / 270° 快捷按钮，也支持任意角度输入/滑块；
+  - 旋转后统一按「填充」模式裁剪到 800×480，不出现黑边/白边。
+- **默认裁剪模式 = 填充（fill）**：等比缩放至刚好覆盖 800×480，居中裁剪超出部分（等价于 Windows 桌面壁纸「填充」）。
+- **单张覆盖设置**（Web 后台可调，均为非破坏性参数）：
+  - `rotation`：旋转角度，默认 0（见上）；
+  - `zoom`：缩放系数，范围 1.0–4.0，默认 1.0（相对默认填充的放大倍数）；
+  - `center_x / center_y`：裁剪中心点，范围 0.0–1.0（归一化坐标），默认 0.5 / 0.5；
+  - 未自定义时按默认填充处理；提供「恢复默认」按钮（rotation=0、zoom=1.0、center=0.5/0.5）；设置页另提供「全部照片恢复默认」。
+- **六色模拟预览**：后台基于同一套调色板 + 抖动算法生成预览图（与最终刷屏结果一致的 BMP 渲染为 PNG 展示），调整旋转/缩放/裁剪位置时可实时预览。
+- **缓存**：缓存键 = `hash(content_hash + rotation + zoom + center_x + center_y + 版本号)`；命中则直接使用；参数修改或照片内容变化后自动生成新缓存；缓存可随时清空并从原图归档重建；旧缓存定期清理，默认上限 500 张（约 575MB）并保留当前图。
+- 性能目标：Zero 2W 上单张转码 ≤ 30 秒（作为 NFR，实机 M2 验收；若超时则优化或后台异步预转码）。
+
+### 5.4 FR-4 选图策略
+
+- 选图模式默认：**洗牌轮播（Shuffle Bag）**——把所有 `enabled=1` 的照片打乱成当前轮队列，依次抽取；一轮内不重复；新一轮重新洗牌且保证第一张 ≠ 上一张。
+- 新照片（同步新增且启用）在入库后随机插入当前轮队列；被停用（enabled=0）的照片在下一次抽取时跳过并从队列移除（照片记录与原图均不删除）。
+- 历史与统计：记录每张照片 `shown_count`、`last_shown_at`；记录展示历史 `history`。
+- 后台可切换为「纯随机」（每次独立均匀随机，允许重复，仅避免连续相同）作为备选项；默认仍为洗牌轮播。
+- 空库兜底：没有可用照片时显示默认图（`data/default.bmp`，可由后台更换，可选做纪念日专属图），并记日志。
+
+### 5.5 FR-5 调度规则
+
+- systemd timer 每 4 小时整点触发一次刷新任务（见 §8.2）。
+- 触发后先判断静音时段：处于静音时段直接退出并记一行日志，不补刷。
+- 定时任务为 one-shot：同步 → 选图 → 转码 → 刷屏 → 记录状态；任意一步失败按 §10 容错处理。
+- 开机/重启：不强制刷新（屏幕物理保留上一张图）；等待下一个非静音触发点。
+- 时间：NTP 优先，RTC 兜底；时区 `Asia/Shanghai`。
+- next_refresh_at 在后台展示，按静音规则计算下一个有效触发时刻。
+
+### 5.6 FR-6 刷屏
+
+- 通过 `epd7in3e` 驱动刷屏，注意 PWR = GPIO27（非官方通用 demo 默认值）。
+- 刷新期间加全局锁（`fcntl.flock`），禁止并发刷新；失败重试一次，仍失败则记录错误并跳过。
+- 刷新前先完成 BMP 转码与文件校验（尺寸、颜色合法性），避免把坏图送进驱动。
+- 记录耗时（预期 10–20 秒）。
+
+### 5.7 FR-7 Web 后台
+
+监听 `0.0.0.0:8080`，地址 `http://ievan.local:8080`；单管理员账号 + 密码登录（密码哈希存储，会话 Cookie + CSRF 防护；登录失败 5 次锁定 60 秒）。
+
+| 页面/模块 | 需求 |
+|---|---|
+| 概览/设备状态 | 当前显示照片 thumb、下次刷新时间（已按静音规则计算）、上次同步时间与结果、电量电压/充电状态（INA219）、系统运行时长、SD 卡剩余空间 |
+| 照片库 | 网格缩略图；显示启用/停用、显示次数、上次显示时间、当前显示标记；支持启用/停用、筛选；**不提供删除原图的破坏性操作**（想隐藏照片用「停用」，本地原图与归档始终保留） |
+| 单张调整 | 画布拖拽 + 缩放条 + 旋转（0/90/180/270 快捷 + 任意角度）+ 六色模拟预览；保存（更新旋转/裁剪参数并失效缓存）；恢复默认；「仅重刷当前图」；所有调整只写数据库参数，不修改原图 |
+| 批量/重置 | 设置页提供「全部照片恢复默认调整」（保留启用状态），同样是非破坏、可逆操作 |
+| 操作 | `立即刷新`（完整流程，含同步与选下一张）、`换下一张`（不等同步，直接选下一张）、`立即同步 OneDrive`、`重新转码`（清本图缓存并重建） |
+| 日志 | 按时间倒序展示最近日志（默认 300 行，可调），按级别筛选（INFO/WARN/ERROR），支持下载完整日志；自动刷新按钮 |
+| 设置 | 刷新间隔（默认 4 小时，≥1）、静音时段（默认 23:00–07:00）、选图模式（洗牌/纯随机）、自动同步开关、后台账号密码修改、默认图上传/更换 |
+
+- 所有操作均记录操作日志（谁/何时/做了什么）。
+- 前端资源本地自带，不依赖公网 CDN（相框可能处于无外网环境）。
+
+### 5.8 FR-8 日志
+
+- 日志文件：`/opt/photoframe/logs/photoframe.log`，按大小/日期轮转（建议单文件 5MB，保留 30 天）。
+- 格式：`时间 | 级别 | 模块 | 消息`；同步/选图/转码/刷屏/后台操作/错误分别打点。
+- Web 端可查看与下载；不记录密码、token 等敏感信息。
+
+### 5.9 FR-9 容错约定
+
+| 场景 | 行为 |
+|---|---|
+| 断网 / OneDrive 同步失败 | 用本地已有照片继续轮播；日志记录并后台醒目提示最后成功同步时间；后台照片库仍可用；**不执行任何本地删除** |
+| OneDrive 端删除照片 | 下一次同步成功（rclone 退出码 0）后，自动删除本地原图、归档、缓存与数据库记录，并从选图队列移除；同步失败则暂不删除，待下次成功同步再清理 |
+| 照片目录为空 / 全部停用 | 显示默认图并记日志；不崩溃 |
+| 单张转码失败 | 自动跳到下一张候选并记录错误 |
+| 刷屏失败 | 重试 1 次；仍失败记录错误；下一次定时任务继续 |
+| 刷新中遇到并发请求 | 文件锁排队/直接返回「正在刷新」 |
+| 断电重启 | 屏幕保持旧图；时间由 RTC/NTP 恢复；队列状态从 SQLite 恢复 |
+| Web 后台读取电量失败 | 显示 N/A 并记日志，不影响其他功能 |
+
+### 5.10 FR-10 安全
+
+- Web 后台必须登录；密码使用 bcrypt/scrypt 哈希；会话 Cookie `HttpOnly`、`SameSite=Lax`。
+- 默认仅局域网/Tailscale 可达，不直接暴露公网；若做端口映射必须上 HTTPS 反向代理。
+- `rclone.conf`、配置中的凭证文件权限 600，仅运行用户可读。
+- 文件名校验：防止路径穿越；仅处理允许的图片扩展名。
+
+### 5.11 FR-11 非破坏性编辑与原图归档
+
+**原则：编辑永远不破坏原图；删除只跟随 OneDrive（唯一事实源）。**
+
+- `archive/` 原图归档：每张成功入库的原图按内容哈希（`sha256`）原样保存一份，只读：
+  - 旋转、裁剪、缩放、启用/停用、清空缓存、同步失败等操作**永远不会**修改或删除归档中的原图；
+  - 只有「OneDrive 端删除/改名且同步成功」才会清理对应归档（按 `content_hash` 引用计数，仍被其他照片引用时保留）；
+  - 同一张照片重复下载按哈希去重，不重复占用空间。
+- `photos/` 拉取区由 rclone sync 维护（镜像 OneDrive），应用自身只读；后台不直接改动它。
+- 旋转、缩放、裁剪位置、启用/停用全部只存 SQLite 参数：
+  - 不生成「已修改的原图」，不覆盖任何原文件；
+  - 任何调整都能通过「恢复默认」还原到初始渲染；
+  - 同一 `rel_path` 内容更新或 OneDrive 改名后，按新照片入库，参数回到默认。
+- `cache/` 转码缓存是纯派生物：随时可整体清空，下次按需从 `archive/` 重建；不丢失设置（在数据库）与原始数据。
+- 后台不提供删除原图的功能；需要**暂时隐藏**照片用「停用」（可一键重新启用）；需要**真正删除**某张照片时，在 OneDrive 相册文件夹删除它，相框下次同步成功后自动从本地清除（无开关、默认行为）。
+- 数据库轻量备份：每次同步/刷新后（或每日）备份 SQLite 到 `data/backups/photoframe-YYYYMMDD.db`，保留最近 7 份，防止误操作丢失裁剪/统计参数。
+- 验收：编辑类操作后归档原图内容与哈希保持不变（AC-11）；OneDrive 删除后同步成功会清理本地（AC-12）。
+
+---
+
+## 6. 数据模型（SQLite: `/opt/photoframe/data/photoframe.db`）
+
+```sql
+-- 照片表
+CREATE TABLE photos (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  rel_path      TEXT NOT NULL UNIQUE,      -- 相对 photos/ 的路径（保留原始文件名）
+  content_hash  TEXT NOT NULL,             -- 文件内容哈希（去重/缓存键）
+  archive_path  TEXT NOT NULL,             -- 相对 archive/ 的原图归档路径（只读；源删除且同步成功时清理）
+  format        TEXT NOT NULL,             -- jpg/png/heic...
+  width         INTEGER,
+  height        INTEGER,
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  is_custom_crop INTEGER NOT NULL DEFAULT 0,
+  rotation      REAL NOT NULL DEFAULT 0,   -- 顺时针角度 0–359.9
+  zoom          REAL NOT NULL DEFAULT 1.0,
+  center_x      REAL NOT NULL DEFAULT 0.5,
+  center_y      REAL NOT NULL DEFAULT 0.5,
+  shown_count   INTEGER NOT NULL DEFAULT 0,
+  last_shown_at TEXT,
+  added_at      TEXT NOT NULL
+);
+
+-- 展示历史
+CREATE TABLE history (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  photo_id   INTEGER,
+  shown_at   TEXT NOT NULL,
+  trigger    TEXT NOT NULL,   -- schedule | manual_refresh | next | redisplay
+  result     TEXT NOT NULL,   -- ok | failed | skipped
+  message    TEXT
+);
+
+-- 键值状态
+CREATE TABLE state (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+-- 常用 key：current_photo_id, last_shown_photo_id, bag(json id 数组),
+--           last_sync_at, last_sync_result, last_refresh_at
+
+-- 设置
+CREATE TABLE settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+-- refresh_interval_hours=4, quiet_start="23:00", quiet_end="07:00",
+-- selection_mode="shuffle", auto_sync="1", default_image="default.bmp",
+-- admin_username, admin_password_hash
+
+-- 操作审计（可选复用 history/独立表）
+CREATE TABLE audit_log (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  at         TEXT NOT NULL,
+  action     TEXT NOT NULL,
+  detail     TEXT
+);
+```
+
+---
+
+## 7. 关键算法伪代码
+
+### 7.1 定时刷新任务（`photoframe.cli refresh`）
+
+```
+lock = acquire_flock("/opt/photoframe/data/refresh.lock")
+if now in quiet_hours and not args.force:
+    log("静音时段，跳过"); exit 0
+sync_ok = False
+if settings.auto_sync:
+    try: sync_onedrive(); sync_ok = True   # rclone sync（镜像 OneDrive），失败仅记录
+    except: log_error(); continue_with_local()
+scan_library(cleanup_missing=sync_ok)      # 入库新图 + 归档；仅同步成功时清理 OneDrive 已删除的照片
+photo = selector.pick_next() or default_image
+bmp   = render.get_or_convert(photo) # 失败则重选一次
+display.show(bmp)
+record_state_and_history(photo, trigger="schedule")
+```
+
+### 7.2 洗牌轮播（Shuffle Bag）
+
+```
+enabled_ids = 所有 enabled=1 的 photo.id
+bag = read_state_json("bag") ∩ enabled_ids
+if bag is empty:
+    bag = shuffle(enabled_ids)
+    if len(bag) > 1 and bag[0] == last_shown_id:
+        swap bag[0] 与随机另一个位置
+photo_id = bag.pop(0)
+last_shown_id = photo_id
+save_state(bag, last_shown_id, current_photo_id=photo_id)
+```
+
+新照片入库时随机插入当前 bag；停用的照片在下次读取时过滤掉（照片记录与原图不删除）。
+
+### 7.3 转码（简化）
+
+```
+img = open_image(archive_path)       # 只读原图归档；pillow-heif 注册；EXIF orientation；转 sRGB
+cache_key = hash(content_hash, rotation, zoom, cx, cy, RENDER_VERSION)
+if cache[cache_key] exists: return it
+img = img.rotate(-rotation, expand=True)   # 顺时针 rotation 度（PIL 逆时针为正，取负）
+# 默认填充：cover 缩放到 800×480 后居中裁剪；
+# 自定义：先按 cover 缩放，再乘 zoom，再按 (cx, cy) 定位裁剪窗口
+cropped = crop_fill(img, zoom, cx, cy, 800, 480)
+palette = E6_PALETTE                  # 黑 白 红 黄 蓝 绿
+bmp = floyd_steinberg_6color(cropped, palette)   # 输出 800×480 24-bit BMP
+save_cache(cache_key, bmp)
+return bmp
+```
+
+---
+
+## 8. 服务、命令与部署
+
+### 8.1 CLI 命令
+
+| 命令 | 说明 |
+|---|---|
+| `photoframe refresh [--force]` | 执行完整定时流程；`--force` 忽略静音时段 |
+| `photoframe sync` | 仅同步 OneDrive 并入库 |
+| `photoframe next` | 选下一张并刷屏（不强制同步） |
+| `photoframe convert <rel_path>` | 单张转码到缓存并输出结果路径 |
+| `photoframe simulate [--photo X]` | PC 模拟模式：不连屏幕，输出转码 BMP 与预览 PNG |
+| `photoframe web [--port 8080]` | 启动 Web 后台（开发用；生产用 systemd） |
+
+### 8.2 systemd 单元（部署在 `/etc/systemd/system/`）
+
+```ini
+# photoframe-web.service
+[Unit]
+Description=iEvan PhotoPainter Web Admin
+After=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/opt/photoframe
+ExecStart=/opt/photoframe/venv/bin/python -m photoframe.web --port 8080
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```ini
+# photoframe-refresh.service
+[Unit]
+Description=iEvan PhotoPainter Refresh Job
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pi
+WorkingDirectory=/opt/photoframe
+ExecStart=/opt/photoframe/venv/bin/python -m photoframe.cli refresh
+TimeoutStartSec=600
+```
+
+```ini
+# photoframe.timer
+[Unit]
+Description=iEvan PhotoPainter 4-hour Refresh Timer
+
+[Timer]
+OnCalendar=00/4:00:00
+Persistent=false
+AccuracySec=1m
+
+[Install]
+WantedBy=timers.target
+```
+
+- `OnCalendar=00/4:00:00` 即 00/04/08/12/16/20 点整；`Persistent=false` 确保关机错过的触发点不补刷。
+- 后台「立即刷新」按钮通过调用同一套 CLI 入口实现（加锁互斥）。
+
+### 8.3 首次部署步骤（概要）
+
+1. 读卡器到位 → 电脑烧录 Raspberry Pi OS Lite 64-bit，Imager 预配置：主机名 `ievan`、2.4G Wi-Fi、SSH、用户名密码、时区 Asia/Shanghai；改 `config.txt` / `cmdline.txt`（§3.3）。
+2. 插卡上电 → 串口确认启动日志 / `ping ievan.local`。
+3. SSH 登录 → 安装依赖、部署 `/opt/photoframe`。
+4. 配置 rclone OneDrive（可在电脑上授权后拷贝 `rclone.conf`）并验证首次 `photoframe sync`。
+5. 手动跑 `photoframe refresh --force` 验证刷屏。
+6. 启用 `photoframe-web.service` 与 `photoframe.timer`；浏览器打开 `http://ievan.local:8080` 验收。
+7. （可选）安装 Tailscale 实现外网访问后台与 SSH。
+
+---
+
+## 9. 非功能需求（NFR）
+
+| 项 | 要求 |
+|---|---|
+| 性能 | 定时任务除同步/刷屏外总耗时 ≤ 120s；单张转码 ≤ 30s（Zero 2W 实测为准）；Web 页面首屏 ≤ 2s（局域网） |
+| 内存 | Web 服务常驻 ≤ 120MB；刷新任务峰值 ≤ 200MB |
+| 存储 | 原图归档与 OneDrive 照片一一对应（删除后自动释放）；缓存默认上限 500 张 BMP（约 575MB，可清空重建）；数据库备份保留 7 份；日志 ≤ 30 天 |
+| 可靠性 | 断网、同步失败、单张坏图均不阻塞轮播；断电后状态可恢复、不重复显示已看完的图（同一轮内） |
+| 可维护性 | 模块解耦（sync / render / selector / display / web）；有 PC 模拟模式；单元测试覆盖选图与转码核心逻辑 |
+| 可观测性 | 每个任务关键步骤有日志与耗时；后台可查看同步/刷新/电量/当前图/下次刷新时间 |
+| 安全 | 见 §5.10 |
+| 可用性 | 后台中文界面；iPhone/桌面浏览器均可操作（响应式布局） |
+
+---
+
+## 10. 验收标准（Acceptance Criteria）
+
+| 编号 | 验收内容 |
+|---|---|
+| AC-1 | 烧卡上电后串口能看到启动日志；`ping ievan.local` 通；浏览器能打开 `http://ievan.local:8080` 并登录 |
+| AC-2 | 在 OneDrive 相册文件夹新增一张 JPG/HEIC 后，触发同步能在后台照片库看到该照片 |
+| AC-3 | 定时任务在非静音整点自动完成「同步 → 选图 → 转码 → 刷屏」，屏幕显示变化并留下完整日志 |
+| AC-4 | 静音时段（23:00–07:00）到点的 00/04 触发不刷新、不补刷，日志有「跳过」记录 |
+| AC-5 | 连续多轮选图：一轮内不重复；新一轮首张不与上一张相同；停用照片不再出现 |
+| AC-6 | 任意竖图默认按「填充居中裁剪」输出；后台调整旋转（0/90/180/270 快捷与任意角度）、缩放、位置并保存后，预览与刷屏结果一致；恢复默认可还原 |
+| AC-7 | 断网/OneDrive 失败时仍能用本地照片轮播；后台显示最后同步时间及错误；恢复后自动继续 |
+| AC-8 | 后台的「立即刷新 / 换下一张 / 立即同步 / 重新转码」均可用且不会与定时任务并发冲突 |
+| AC-9 | 后台日志页可查看、筛选、下载日志；设备状态显示电量/充电（INA219）、当前图、下次刷新时间 |
+| AC-10 | 断电重启后：屏幕保留原图、时间正确（RTC/NTP）、选图队列与设置不丢 |
+| AC-11 | 对任意照片执行旋转/裁剪/缩放/停用/恢复、清空转码缓存后：`archive/` 中原图哈希与内容始终不变，缓存可从归档完整重建，裁剪/旋转等设置不丢失 |
+| AC-12 | 在 OneDrive 删除一张照片后：下一次同步成功会自动清理该照片的本地原图、归档、缓存与记录，它不再参与选图；若该次同步失败/断网，本地照片与归档保持不变，待下次成功同步再清理 |
+
+---
+
+## 11. 里程碑
+
+| 阶段 | 内容 | 前置条件 |
+|---|---|---|
+| M1 | PC 模拟骨架：项目结构、选图器、六色转码 + 预览、CLI `simulate`、单元测试 | 无（不依赖硬件） |
+| M2 | 设备端：刷屏驱动适配（PWR=GPIO27）、rclone 同步、systemd 服务/timer 实机验证 | 读卡器、电源、2.4G Wi-Fi |
+| M3 | Web 后台完整功能（照片库、旋转/裁剪预览、设备状态、操作、日志、设置）+ 验收 AC-1~AC-12 | M2 |
+| M4 | 送礼收尾：默认纪念图、Tailscale 外网访问、可选升级项 | M3 |
+
+---
+
+## 12. 决策记录
+
+| 日期 | 决策 | 结论 |
+|---|---|---|
+| 2026-12-17 | 架构 | 相框直连 OneDrive（rclone 在相框上），Web 后台跑在相框本机；不依赖用户服务器 |
+| 2026-12-17 | 照片导入 | OneDrive 共享相册文件夹（她通过 iPhone OneDrive App 放入） |
+| 2026-12-17 | 竖图处理 | 默认「填充」居中裁剪；后台支持单张缩放/裁剪位置设置与六色模拟预览 |
+| 2026-12-17 | 供电与刷新 | 常插电；每 4 小时整点刷新；默认夜间静音 23:00–07:00（跳过不补刷） |
+| 2026-12-17 | 选图 | 默认洗牌轮播（一轮内不重复、避免连续相同），可切换纯随机 |
+| 2026-12-17 | 后台地址 | 主机名 `ievan`，访问地址 `http://ievan.local:8080` |
+| 2026-12-17 | 旋转 | 后台支持单张旋转（0/90/180/270 快捷 + 任意角度），旋转后按填充模式裁剪，纳入缓存键与六色预览 |
+| 2026-12-17 | 非破坏性 | 编辑（旋转/裁剪/缩放/停用）只存参数、不改原图；归档只读；后台不提供删除按钮；缓存可重建 |
+| 2026-12-17 | 删除语义 | 不设开关：OneDrive 为唯一事实源，`rclone sync` 后仅在一次同步成功时自动清理已从 OneDrive 删除的照片（本地原图、归档、缓存、DB 记录、选图队列）；同步失败不清理 |
+
+> v1.1 修订：新增单张旋转（§5.3、§5.7、§6、§7.3、AC-6）与原图归档（§4.1、§5.1、§5.11、AC-11）。
+> v1.2 修订：删除语义改为跟随 OneDrive 自动清理（§5.1、§5.9、§5.11、§7.1、AC-12），rclone 改回 `sync`；编辑操作仍保持非破坏性。
+
+---
+
+## 13. 待确认与后续可选
+
+**待确认**
+1. OneDrive 账号与具体相册文件夹路径（以及她 iPhone 上 OneDrive App 是否就绪）。
+2. 相框所在地的 2.4GHz Wi-Fi SSID / 密码 / 摆放位置（如在她家，需要能连上）。
+3. 静音时段默认 23:00–07:00 是否接受（如需调整时间点直接改设置）。
+4. 是否需要 Tailscale 以便出门在外查看后台/日志（推荐，免费）。
+5. 读卡器与 5V/2.5A 电源到位时间；套装是否含电池。
+6. 是否制作 100 天纪念日专属默认图/文案。
+
+**后续可选**
+- 手机网页上传通道（不经过 OneDrive，作为国内网络不稳时的备用入口）。
+- 「上传后立即显示这张」「照片标题/日期角标」。
+- 用用户服务器做二级备份或外网入口。
+- 多设备管理。

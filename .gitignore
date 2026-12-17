@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime data (photos, archive, cache, DB, logs)
+photos/
+archive/
+cache/
+data/
+logs/
+
+# Local config / secrets
+.env
+*.local
+rclone.conf
+config/config.yaml
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
