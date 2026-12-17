@@ -201,14 +201,17 @@
 
 ```
 /opt/photoframe/
-├── app/                     # 项目代码（含 vendored 官方 epd 驱动）
-├── venv/                    # Python 虚拟环境
+├── photoframe/              # 项目代码包（含 vendored 官方 epd 驱动 photoframe/epd/ 与模板 photoframe/templates/）
+├── venv/                    # Python 虚拟环境（--system-site-packages，复用 apt 的 Pillow/numpy）
 ├── photos/                  # rclone sync 镜像（原图，应用只读）
-├── archive/                 # 原图归档：<sha256前2位>/<sha256>.<ext>（与 OneDrive 照片对应）
+├── archive/                 # 原图归档：<sha256前2位>/<sha256>.<ext>（与 OneDrive 照片对应，只读）
 ├── cache/                   # 转码缓存 BMP（可随时清空重建）
 ├── data/photoframe.db       # SQLite
-├── logs/photoframe.log      # 运行日志（轮转）
-└── config/config.yaml       # 配置（rclone 可执行文件、remote:相册目录、display_mode、oauth_client_id/oauth_client_secret/oauth_tenant；含 secret，权限 600）
+├── data/default.bmp         # 空库兜底默认图（可由后台上传更换）
+├── data/backups/photoframe-YYYYMMDD.db # 数据库每日轻量备份（保留最近 7 份）
+├── data/thumbs/             # 照片库缩略图缓存（可删，自动重建）
+├── logs/photoframe.log      # 运行日志（5MB × 30 轮转）
+└── config/config.yaml       # 配置（rclone_bin、rclone_source、display_mode、sync_timeout、oauth_client_id/oauth_client_secret/oauth_tenant、ina219_address；含 secret 时权限 600）
 ~/.config/rclone/rclone.conf # 相框专用的 OneDrive 授权 token（权限 600，运行用户可写）
 ~/.config/rclone/rclone.conf.bak # 重新授权/写入前的上一份配置备份（权限 600）
 ```

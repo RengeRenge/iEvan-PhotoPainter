@@ -175,8 +175,8 @@ def update_app_config(path: str | Path, updates: dict[str, str]) -> None:
     for key, value in updates.items():
         if not key or any(ch in key for ch in ":#\n\r"):
             raise ValueError(f"config.yaml 键名非法: {key!r}")
-        if any(ch in str(value) for ch in "\n\r\""):
-            raise ValueError(f"config.yaml 键 {key} 的值不能包含换行或双引号")
+        if any(ch in str(value) for ch in "\n\r\"#"):
+            raise ValueError(f"config.yaml 键 {key} 的值不能包含换行、双引号或 #")
     lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
     pending = dict(updates)
     out: list[str] = []
