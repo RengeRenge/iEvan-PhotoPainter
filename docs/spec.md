@@ -570,8 +570,8 @@ WantedBy=timers.target
 
 1. 读卡器到位 → 电脑烧录 Raspberry Pi OS Lite 64-bit，Imager 预配置：主机名 `ievan`、2.4G Wi-Fi、SSH、用户名密码、时区 Asia/Shanghai；改 `config.txt` / `cmdline.txt`（§3.3）。
 2. 插卡上电 → 串口确认启动日志 / `ping ievan.local`。
-3. SSH 登录 → 安装依赖、部署 `/opt/photoframe`。
-4. 配置 rclone OneDrive：按 §8.4 注册 Azure 应用并在 Web 后台「OneDrive 授权」页完成设备码一键授权（或在电脑上 `rclone authorize "onedrive"` 后粘贴 token JSON / 拷贝 `rclone.conf`），并验证首次 `photoframe sync`。
+3. SSH 登录 → 安装依赖、部署 `/opt/photoframe`。代码更新/首次部署可在开发 PC 上运行 `python deploy/deploy_to_frame.py --host 192.168.3.6 --user renge`（交互输入 SSH 密码；自动完成：必要时升级官方最新 rclone → 上传代码 → 更新 config.yaml（rclone_bin/rclone_source/ina219_address）→ 安装 smbus2 → 重启 Web 服务 → 同步 → 刷屏）。
+4. 配置 rclone OneDrive：按 §8.4 注册 Azure 应用并在 Web 后台「OneDrive 授权」页完成设备码一键授权（或在电脑上 `rclone authorize "onedrive"` 后粘贴 token JSON / 拷贝 `rclone.conf`），并在后台「设置 → 浏览 OneDrive 并选择目录」选定相册目录（如 `onedrive:i颖`），验证首次 `photoframe sync`。
 5. 手动跑 `photoframe refresh --force` 验证刷屏。
 6. 启用 `photoframe-web.service` 与 `photoframe-refresh.timer`；浏览器打开 `http://ievan.local:8080` 验收。
 7. （可选）安装 Tailscale 实现外网访问后台与 SSH。
