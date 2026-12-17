@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 项目名 | iEvan PhotoPainter |
-| 版本 | v1.4（需求基线） |
+| 版本 | v1.5（需求基线） |
 | 日期 | 2026-12-17 |
 | 状态 | 开发中（M1 已完成） |
 | 硬件 | Waveshare RPi Zero PhotoPainter（SKU 33137，PhotoPainter B）+ Raspberry Pi Zero 2 W |
@@ -223,8 +223,8 @@
 - **认证失败识别**：rclone 退出非 0 且 stderr 命中认证类错误（`invalid_grant`、`token expired`、`Unauthenticated`、`invalid_client`、`unauthorized`、`401` 等）时，标记 `sync_auth_failed=1` 并记录脱敏后的错误摘要；仍按同步失败处理：**不执行任何本地删除**，继续使用本地照片轮播。
 - **重新授权（无需 SSH/串口）**：
   - **设备码一键授权（推荐，v1.4）**：后台「OneDrive 授权」页点击「生成授权验证码」，调用微软 OAuth 2.0 Device Code Flow（`login.microsoftonline.com/{tenant}/oauth2/v2.0/devicecode`），页面显示 8 位验证码与微软授权链接（自动轮询 `token` 端点）；用户在手机/电脑浏览器登录微软账号并同意后，后台自动换取 token、调用 Graph `/me/drive` 获取默认 `drive_id`、写入 `rclone.conf` 并自动验证同步。无需 PC 安装 rclone、无需粘贴 JSON。
-    - 使用自建 Azure 应用：`config/config.yaml` 配置 `oauth_client_id`、`oauth_client_secret`、`oauth_tenant`（默认 `common`）；写入配置时同步更新 `rclone.conf` 的 `client_id`/`client_secret`/`drive_id`/`drive_type`，保证 rclone 后续可自动刷新 token；`rclone.conf` 不存在时会自动创建 `[onedrive]` 段；
-    - 需在 Azure 应用注册中配置「允许公共客户端流 = 是」与委托权限：`Files.Read`、`Files.ReadWrite`、`Files.Read.All`、`Files.ReadWrite.All`、`offline_access`、`User.Read`、`Sites.Read.All`；
+    - 使用自建 Azure 应用：`config/config.yaml` 配置 `oauth_client_id`、可选 `oauth_client_secret`、`oauth_tenant`（默认 `common`）；**推荐使用公共客户端（不创建/不填写 `oauth_client_secret`，v1.5）**，不存在客户端密码过期问题，长期无需手动轮换；若填写 secret（最长 2 年）则按机密客户端使用；写入配置时同步更新 `rclone.conf` 的 `client_id`（有 secret 时写入，无 secret 时移除该字段）及 `drive_id`/`drive_type`，保证 rclone 后续可自动刷新 token；`rclone.conf` 不存在时会自动创建 `[onedrive]` 段；
+    - 需在 Azure 应用注册中配置「允许公共客户端流 = 是」与委托权限：`Files.Read`、`Files.ReadWrite`、`Files.Read.All`、`Files.ReadWrite.All`、`offline_access`、`User.Read`、`Sites.Read.All`；公共客户端无需创建客户端密码；
     - 授权配置缺失时，页面直接展示上述配置步骤；设备码/授权响应中的 token 不写入页面、日志与审计记录。
   - 在任意一台电脑上执行 `rclone authorize "onedrive"`，把输出的 token JSON 粘贴到 Web 后台「OneDrive 授权」页（或上传完整的 `rclone.conf`）；
   - 服务端校验输入格式（token JSON 必须为对象且包含 `access_token`、`refresh_token`、`expiry`），合并进现有 remote 段（不破坏 `client_id` / `drive_id` 等其他字段）或校验后整份替换；
@@ -613,6 +613,7 @@ WantedBy=timers.target
 > v1.2 修订：删除语义改为跟随 OneDrive 自动清理（§5.1、§5.9、§5.11、§7.1、AC-12），rclone 改回 `sync`；编辑操作仍保持非破坏性。
 > v1.3 修订：补充 OneDrive 授权维护与后台重新授权（§4.4、FR-1a、FR-7、FR-9、§6、§8.1、AC-13、M2/M3）。
 > v1.4 修订：OneDrive 授权新增设备码一键授权（Device Code Flow）（§4.4、FR-1a、FR-7、§12）。
+> v1.5 修订：设备码授权支持公共客户端（`oauth_client_secret` 可选，推荐不创建客户端密码，免去 2 年密码轮换）（FR-1a、FR-7）。
 
 ---
 

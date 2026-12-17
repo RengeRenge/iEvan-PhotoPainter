@@ -93,17 +93,22 @@
   <h2>方式一：设备码一键授权（推荐）</h2>
   {% if oauth_configured %}
     <p class="muted">点击后生成一次性验证码；用手机或电脑浏览器登录微软账号并同意授权即可，后台会自动获取 token、写入 rclone.conf 并验证同步。无需安装 rclone、无需粘贴 token。</p>
+    {% if oauth_has_secret %}
+      <p class="muted">当前模式：机密客户端（使用了 <code>oauth_client_secret</code>，密码最长 2 年需轮换）。如需避免轮换，可删除 Azure 应用中的客户端密码，并将 config.yaml 的 <code>oauth_client_secret</code> 留空后重新授权。</p>
+    {% else %}
+      <p class="muted">当前模式：公共客户端（无 <code>oauth_client_secret</code>），不存在客户端密码过期问题，长期无需手动更新密钥。</p>
+    {% endif %}
     <form method="post" action="{{ url_for('auth_device_start') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button type="submit" class="primary">生成授权验证码</button>
     </form>
   {% else %}
-    <p class="muted">尚未配置自建 Azure 应用（<code>oauth_client_id</code> / <code>oauth_client_secret</code>）。请先完成以下一次性配置：</p>
+    <p class="muted">尚未配置自建 Azure 应用（<code>oauth_client_id</code>）。请先完成以下一次性配置：</p>
     <ol class="steps">
-      <li>在 Azure 门户「应用注册」新建应用：账户类型选「任何组织目录中的账户和个人 Microsoft 账户」，平台选「Web」，重定向 URI 填 <code>http://localhost:53682/</code>。</li>
-      <li>在「证书和密码」新建客户端密码并复制「值」；在「身份验证」中把「允许公共客户端流」设为「是」。</li>
+      <li>在 Azure 门户「应用注册」新建应用：账户类型选「任何组织目录中的账户和个人 Microsoft 账户」，平台可不加（或选「移动和桌面应用程序」，重定向 URI 填 <code>http://localhost:53682/</code>）。</li>
+      <li>在「身份验证」中把「允许公共客户端流」设为「是」。<strong>不需要创建客户端密码</strong>：公共客户端无密码，也就不存在密码过期问题。</li>
       <li>在「API 权限」添加 Microsoft Graph 委托权限：<code>Files.Read</code>、<code>Files.ReadWrite</code>、<code>Files.Read.All</code>、<code>Files.ReadWrite.All</code>、<code>offline_access</code>、<code>User.Read</code>、<code>Sites.Read.All</code>。</li>
-      <li>在 <code>config/config.yaml</code> 中填入 <code>oauth_client_id</code> 与 <code>oauth_client_secret</code>（<code>oauth_tenant</code> 默认 <code>common</code>），然后刷新本页。</li>
+      <li>在 <code>config/config.yaml</code> 中填入 <code>oauth_client_id</code>（<code>oauth_client_secret</code> 留空或删除；<code>oauth_tenant</code> 默认 <code>common</code>），然后刷新本页。</li>
     </ol>
     <p class="muted">当前 oauth_tenant：<code>{{ oauth_tenant }}</code></p>
   {% endif %}

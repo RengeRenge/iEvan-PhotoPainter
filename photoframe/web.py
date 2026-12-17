@@ -320,10 +320,8 @@ def create_app(
                 "target_config": str(target),
                 "config_exists": target.is_file(),
                 "remote": remote,
-                "oauth_configured": bool(
-                    (app_config.oauth_client_id or "").strip()
-                    and (app_config.oauth_client_secret or "").strip()
-                ),
+                "oauth_configured": bool((app_config.oauth_client_id or "").strip()),
+                "oauth_has_secret": bool((app_config.oauth_client_secret or "").strip()),
                 "oauth_tenant": app_config.oauth_tenant or "common",
                 "pending_device": _pending_device_view(),
             }
@@ -409,9 +407,9 @@ def create_app(
         app_config = load_app_config(paths.app_config_file)
         client_id = (app_config.oauth_client_id or "").strip()
         client_secret = (app_config.oauth_client_secret or "").strip()
-        if not client_id or not client_secret:
+        if not client_id:
             flash(
-                "尚未配置 oauth_client_id / oauth_client_secret：请先按页面提示在 Azure 注册应用并写入 config/config.yaml。",
+                "尚未配置 oauth_client_id：请先按页面提示在 Azure 注册应用并写入 config/config.yaml（公共客户端可留空 oauth_client_secret）。",
                 "error",
             )
             return redirect(url_for("auth_page"))

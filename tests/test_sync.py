@@ -204,6 +204,16 @@ class AuthConfigTest(unittest.TestCase):
         parsed = validate_rclone_config_text(merged, remote="onedrive")
         self.assertEqual(parsed["refresh_token"], "ref-new")
 
+    def test_device_auth_merge_without_secret_removes_client_secret(self):
+        with_secret = SAMPLE_CONFIG.replace(
+            "client_id = cid-123", "client_id = cid-123\nclient_secret = old-secret"
+        )
+        merged = merge_device_auth_into_config(with_secret, "onedrive", TOKEN, "my-client-id", "")
+        self.assertIn("client_id = my-client-id", merged)
+        self.assertNotIn("client_secret", merged)
+        self.assertNotIn("old-secret", merged)
+        self.assertIn("ref-new", merged)
+
     def test_device_auth_rejects_non_onedrive_section(self):
         text = "[onedrive]\ntype = local\ntoken = {}\n"
         with self.assertRaises(ValueError):

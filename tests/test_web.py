@@ -82,7 +82,12 @@ class WebAuthTest(unittest.TestCase):
         close_logging()
         self._tmp.cleanup()
 
-    def write_config(self, rclone_source: str | None = "onedrive:album", oauth: bool = False):
+    def write_config(
+        self,
+        rclone_source: str | None = "onedrive:album",
+        oauth: bool = False,
+        oauth_with_secret: bool = True,
+    ):
         lines = [
             "rclone_bin: rclone",
             "sync_timeout: 30",
@@ -92,13 +97,10 @@ class WebAuthTest(unittest.TestCase):
         if rclone_source is not None:
             lines.append(f"rclone_source: {rclone_source}")
         if oauth:
-            lines.extend(
-                [
-                    "oauth_client_id: test-client-id",
-                    "oauth_client_secret: test-client-secret",
-                    "oauth_tenant: common",
-                ]
-            )
+            lines.append("oauth_client_id: test-client-id")
+            if oauth_with_secret:
+                lines.append("oauth_client_secret: test-client-secret")
+            lines.append("oauth_tenant: common")
         self.paths.app_config_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def make_client(self, runner=None):
@@ -530,6 +532,35 @@ class WebAuthTest(unittest.TestCase):
                 "/auth/device/start", data={"csrf_token": token}, follow_redirects=True
             )
         self.assertIn("无法连接微软登录服务", resp.get_data(as_text=True))
+
+    def test_device_auth_public_client_without_secret(self):
+        self.rclone_conf.write_text(
+            OLD_CONFIG.replace("client_id = cid-1", "client_id = old-id\nclient_secret = old-secret"),
+            encoding="utf-8",
+        )
+        self.write_config(oauth=True, oauth_with_secret=False)
+        client = self.logged_in_client(runner=mirror_runner(self.remote, returncode=0))
+        page = client.get("/auth")
+        self.assertIn("当前模式：公共客户端", page.get_data(as_text=True))
+        csrf = self.start_device_flow(client)
+        with mock.patch(
+            "photoframe.web._oauth_post_form",
+            return_value=dict(self.DEVICE_TOKEN_PAYLOAD),
+        ) as mocked_post, mock.patch(
+            "photoframe.web._oauth_get_json",
+            return_value={"id": "drive-pub", "driveType": "personal"},
+        ):
+            resp = client.post(
+                "/auth/device/poll", data={"csrf_token": csrf}, headers=self.JSON_HEADERS
+            )
+        self.assertEqual(resp.get_json()["status"], "success")
+        # 换 token 请求不带 client_secret（公共客户端）
+        self.assertNotIn("client_secret", mocked_post.call_args.args[1])
+        updated = self.rclone_conf.read_text(encoding="utf-8")
+        self.assertIn("client_id = test-client-id", updated)
+        self.assertNotIn("client_secret", updated)
+        self.assertNotIn("old-secret", updated)
+        self.assertIn("drive_id = drive-pub", updated)
 
     def test_device_auth_creates_missing_rclone_config(self):
         self.rclone_conf.unlink()

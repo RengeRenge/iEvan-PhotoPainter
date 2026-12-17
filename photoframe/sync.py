@@ -310,10 +310,11 @@ def merge_device_auth_into_config(
     drive_id: str | None = None,
     drive_type: str | None = None,
 ) -> str:
-    """设备码授权写入：更新 token/client_id/client_secret，可选写入 drive_id/drive_type。
+    """设备码授权写入：更新 token/client_id，可选 client_secret 与 drive_id/drive_type。
 
-    若配置中没有 [remote] 段会自动创建（type = onedrive）；已有 remote 的其他字段（如
-    client_id 之外的 drive_id、其他配置段）保持不变。
+    - client_secret 为空表示使用公共客户端（推荐，无密码过期问题）：不写入 client_secret，
+      并移除已有 remote 中的 client_secret 字段；
+    - 若配置中没有 [remote] 段会自动创建（type = onedrive）；已有 remote 的其他字段与其他配置段保持不变。
     """
     validate_token_dict(token)
     client_id = (client_id or "").strip()
@@ -325,8 +326,11 @@ def merge_device_auth_into_config(
         "token": token_line,
         "client_id": f"client_id = {client_id}",
     }
+    remove_keys: set[str] = set()
     if client_secret:
         desired["client_secret"] = f"client_secret = {client_secret}"
+    else:
+        remove_keys.add("client_secret")
     if drive_id:
         desired["drive_id"] = f"drive_id = {drive_id}"
     if drive_type:
@@ -363,6 +367,8 @@ def merge_device_auth_into_config(
             key = line.split("=", 1)[0].strip().lower()
             if key == "type":
                 has_type = True
+            if key in remove_keys:
+                continue
             if key in desired:
                 if key not in seen:
                     new_section.append(desired[key])
