@@ -67,25 +67,43 @@ def ensure_rclone_zip(path: Path) -> Path:
 
 
 class SSH:
-    def __init__(self, host: str, port: int, user: str, password: str):
+    def __init__(self, host: str, port: int, user: str, password: str = "", key_filename: Path | None = None):
         self.host, self.port, self.user, self.password = host, port, user, password
+        self.key_filename = key_filename
         self.client: paramiko.SSHClient | None = None
 
-    def connect(self) -> None:
-        self.close()
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        client.connect(
-            self.host,
-            self.port,
+    def _connect_kwargs(self) -> dict:
+        return dict(
+            hostname=self.host,
+            port=self.port,
             username=self.user,
-            password=self.password,
             timeout=25,
             banner_timeout=45,
             auth_timeout=35,
             allow_agent=False,
             look_for_keys=False,
         )
+
+    def connect(self) -> None:
+        self.close()
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        key_ok = False
+        if self.key_filename and Path(self.key_filename).is_file():
+            try:
+                client.connect(key_filename=str(self.key_filename), **self._connect_kwargs())
+                key_ok = True
+            except paramiko.AuthenticationException:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                client = paramiko.SSHClient()
+                client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        if not key_ok:
+            if not self.password:
+                raise paramiko.AuthenticationException("密钥登录失败，且未提供密码")
+            client.connect(password=self.password, **self._connect_kwargs())
         client.get_transport().set_keepalive(15)
         self.client = client
 
@@ -104,6 +122,8 @@ class SSH:
                 try:
                     self.connect()
                     return
+                except paramiko.AuthenticationException:
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     log(f"SSH 重连失败（{attempt}/5）：{type(exc).__name__}: {exc}")
                     time.sleep(4)
@@ -211,11 +231,12 @@ def main() -> int:
     parser.add_argument("--skip-sync", action="store_true")
     parser.add_argument("--skip-refresh", action="store_true")
     parser.add_argument("--wait-minutes", type=float, default=5, help="等待 SSH 可用的最长时间")
+    parser.add_argument("--key", default=str(Path.home() / ".ssh" / "id_ed25519_ievan"), help="SSH 私钥路径")
     args = parser.parse_args()
 
     LOG_FILE.write_text("", encoding="utf-8")
-    password = os.environ.get("IEVAN_PASS") or getpass.getpass(f"{args.user}@{args.host} SSH 密码：")
-    log(f"部署开始：{args.user}@{args.host} source={args.source}")
+    key_path = Path(args.key).expanduser()
+    log(f"部署开始：{args.user}@{args.host} source={args.source} key={'有' if key_path.is_file() else '无'}")
 
     # 1) 等 SSH
     deadline = time.time() + args.wait_minutes * 60
@@ -230,9 +251,14 @@ def main() -> int:
                 return 2
             time.sleep(5)
 
-    ssh = SSH(args.host, args.port, args.user, password)
-    ssh.ensure()
-    log("SSH 已连接")
+    ssh = SSH(args.host, args.port, args.user, key_filename=key_path)
+    try:
+        ssh.ensure()
+        log("SSH 已连接（密钥认证）")
+    except paramiko.AuthenticationException:
+        ssh.password = os.environ.get("IEVAN_PASS") or getpass.getpass(f"{args.user}@{args.host} SSH 密码：")
+        ssh.ensure()
+        log("SSH 已连接（密码认证）")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
