@@ -1,0 +1,15 @@
+[Unit]
+Description=iEvan PhotoPainter Web Admin
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=renge
+WorkingDirectory=/opt/photoframe
+Environment=PHOTOFRAME_HOME=/opt/photoframe
+ExecStart=/opt/photoframe/venv/bin/photoframe web --port 8080
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

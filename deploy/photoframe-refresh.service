@@ -1,0 +1,12 @@
+[Unit]
+Description=iEvan PhotoPainter Refresh Job
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=renge
+WorkingDirectory=/opt/photoframe
+Environment=PHOTOFRAME_HOME=/opt/photoframe
+ExecStart=/opt/photoframe/venv/bin/photoframe refresh
+TimeoutStartSec=600

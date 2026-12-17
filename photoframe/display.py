@@ -39,18 +39,49 @@ class SimulationDisplay:
 class EpdDisplay:
     """真实 7.3 英寸 E6 墨水屏（epd7in3e，PWR=GPIO27）。
 
-    M2 硬件联调时在此接入 vendor 的官方驱动；当前未接入时给出明确错误，
-    避免误以为已在真机刷屏。
+    驱动为 vendor 的微雪官方实现（`photoframe/epd/`，保持原样不改动）；
+    官方例程默认 PWR=GPIO18，本板 PhotoPainter B 为 GPIO27，因此在此于运行时纠正引脚。
     """
 
-    def __init__(self) -> None:
-        raise NotImplementedError(
-            "真实墨水屏驱动尚未接入（需在 M2 硬件联调阶段 vendor 官方 epd7in3e 驱动并适配 PWR=GPIO27）；"
-            "PC 上请使用模拟模式 --display sim"
-        )
+    def __init__(self, pwr_pin: int = 27) -> None:
+        from .epd import epd7in3e  # 延迟导入：PC 上无硬件时也能导入本模块
 
-    def show(self, bmp_path: Path) -> None:  # pragma: no cover - 占位
-        raise NotImplementedError
+        self._epd7in3e = epd7in3e
+        self._pwr_pin = pwr_pin
+        self._epd: object | None = None
+        self._patch_pwr_pin()
+
+    def _patch_pwr_pin(self) -> None:
+        import gpiozero
+
+        from .epd import epdconfig
+
+        impl = epdconfig.implementation
+        if impl.PWR_PIN == self._pwr_pin:
+            return
+        try:
+            impl.GPIO_PWR_PIN.close()
+        except Exception:  # noqa: BLE001 - 旧引脚释放失败不影响主流程
+            pass
+        impl.PWR_PIN = self._pwr_pin
+        impl.GPIO_PWR_PIN = gpiozero.LED(self._pwr_pin)
+        logger.info("墨水屏 PWR 引脚由 GPIO18 纠正为 GPIO%d", self._pwr_pin)
+
+    def show(self, bmp_path: Path) -> None:
+        bmp_path = Path(bmp_path)
+        if not bmp_path.is_file():
+            raise FileNotFoundError(f"待显示的 BMP 不存在: {bmp_path}")
+        with Image.open(bmp_path) as img:
+            frame = img.convert("RGB")
+        if self._epd is None:
+            self._epd = self._epd7in3e.EPD()
+        epd = self._epd
+        epd.init()
+        try:
+            epd.display(epd.getbuffer(frame))
+        finally:
+            epd.sleep()
+        logger.info("墨水屏刷屏完成: %s", bmp_path)
 
 
 def create_display(mode: str = "sim", *, display_dir: str | Path | None = None) -> Display:

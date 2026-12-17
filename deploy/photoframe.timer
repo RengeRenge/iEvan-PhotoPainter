@@ -1,0 +1,10 @@
+[Unit]
+Description=iEvan PhotoPainter 4-hour Refresh Timer
+
+[Timer]
+OnCalendar=00/4:00:00
+Persistent=false
+AccuracySec=1m
+
+[Install]
+WantedBy=timers.target
