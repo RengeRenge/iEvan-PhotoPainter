@@ -48,10 +48,11 @@ TEMPLATE_DIR = Path(__file__).parent / "templates"
 
 # 微软 OAuth 设备码授权（Device Code Flow）
 GRAPH_DRIVE_URL = "https://graph.microsoft.com/v1.0/me/drive?$select=id,driveType"
-# 与 rclone OneDrive 自建 client_id 文档推荐权限保持一致，保证 rclone 刷新 token 时 scope 已授权
+# 仅保留个人版 OneDrive 支持的权限：Sites.Read.All 属 SharePoint（工作/学校账号），
+# 个人账号在同意环节会直接返回 server_error，因此不再申请。
 DEVICE_AUTH_SCOPE = (
     "Files.Read Files.ReadWrite Files.Read.All Files.ReadWrite.All "
-    "offline_access User.Read Sites.Read.All"
+    "offline_access User.Read"
 )
 DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 
