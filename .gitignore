@@ -20,6 +20,7 @@ logs/
 *.local
 rclone.conf
 config/config.yaml
+deploy/last_deploy.log
 
 # Editors / OS
 .vscode/

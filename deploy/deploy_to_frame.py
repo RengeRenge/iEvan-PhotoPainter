@@ -165,6 +165,7 @@ def upload_resumable(ssh: SSH, local: Path, remote: str) -> None:
         offset = 0
     log(f"开始上传 {local.name}（{total} 字节，远端已有 {offset} 字节）")
     chunk_file = local.with_name(local.name + ".chunk")
+    failures = 0
     with open(local, "rb") as fh:
         while offset < total:
             fh.seek(offset)
@@ -180,9 +181,13 @@ def upload_resumable(ssh: SSH, local: Path, remote: str) -> None:
                 if new_size != offset + len(data):
                     raise RuntimeError(f"追加后大小不符：{new_size} != {offset + len(data)}")
                 offset += len(data)
+                failures = 0
                 log(f"上传 {local.name}：{offset}/{total}（{offset * 100.0 / total:.1f}%）")
             except Exception as exc:  # noqa: BLE001
-                log(f"分块上传失败，重新读取远端进度后续传：{exc}")
+                failures += 1
+                if failures >= 8:
+                    raise RuntimeError(f"分块上传连续失败 {failures} 次：{exc}") from exc
+                log(f"分块上传失败（{failures}/8），重新读取远端进度后续传：{exc}")
                 ssh.close()
                 time.sleep(3)
                 offset = ssh.remote_size(remote)
