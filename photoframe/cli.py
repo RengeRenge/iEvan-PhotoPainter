@@ -132,6 +132,26 @@ def build_parser() -> argparse.ArgumentParser:
     auth.add_argument("-v", "--verbose", action="store_true", help="输出调试日志")
     auth.set_defaults(func=cmd_auth)
 
+    # web
+    web = sub.add_parser("web", help="启动 Web 后台（设备生产环境由 systemd 运行）")
+    web.add_argument("--host", default="0.0.0.0", help="监听地址（默认 0.0.0.0）")
+    web.add_argument("--port", type=int, default=8080, help="监听端口（默认 8080）")
+    web.add_argument("--root", default=None, help="运行目录根")
+    web.add_argument("-v", "--verbose", action="store_true", help="输出调试日志")
+    web.set_defaults(func=cmd_web)
+
+    # passwd
+    passwd = sub.add_parser("passwd", help="设置 Web 后台管理员密码（哈希写入数据库）")
+    passwd.add_argument("--username", default="admin", help="管理员用户名（默认 admin）")
+    passwd.add_argument(
+        "--password",
+        default=None,
+        help="直接指定密码（不传则交互输入；经命令行传入可能留在 shell 历史中）",
+    )
+    passwd.add_argument("--root", default=None, help="运行目录根")
+    passwd.add_argument("-v", "--verbose", action="store_true", help="输出调试日志")
+    passwd.set_defaults(func=cmd_passwd)
+
     return parser
 
 
@@ -362,6 +382,47 @@ def cmd_auth(args: argparse.Namespace) -> int:
     print(f"授权已写入: {target}（remote=[{args.remote}]，权限 600）")
     print(f"旧配置备份: {backup if backup else '无（首次写入）'}")
     print("下一步: 执行 photoframe sync 验证同步是否成功")
+    return 0
+
+
+def cmd_web(args: argparse.Namespace) -> int:
+    paths = Paths.from_root(args.root)
+    from .web import run_web
+
+    run_web(paths, host=args.host, port=args.port, verbose=args.verbose)
+    return 0
+
+
+def cmd_passwd(args: argparse.Namespace) -> int:
+    paths = Paths.from_root(args.root)
+    paths.ensure_dirs()
+    setup_logging(paths.log_file, verbose=args.verbose)
+    username = (args.username or "admin").strip()
+    if not username:
+        print("错误: 用户名不能为空", file=sys.stderr)
+        return 2
+    password = args.password
+    if password is None:
+        import getpass
+
+        first = getpass.getpass("请输入后台密码（至少 6 位）: ")
+        second = getpass.getpass("请再次输入密码: ")
+        if first != second:
+            print("错误: 两次输入的密码不一致", file=sys.stderr)
+            return 1
+        password = first
+    if len(password) < 6:
+        print("错误: 密码长度至少 6 位", file=sys.stderr)
+        return 1
+
+    from werkzeug.security import generate_password_hash
+
+    with Database(paths.db_path) as db:
+        db.set_setting("admin_username", username)
+        db.set_setting("admin_password_hash", generate_password_hash(password))
+        db.add_audit("set_password", f"username={username}")
+    print(f"管理员密码已设置（用户名: {username}）")
+    print("提示: 启动 Web 后台请执行 photoframe web --port 8080")
     return 0
 
 

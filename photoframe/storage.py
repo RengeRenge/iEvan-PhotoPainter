@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -232,5 +233,19 @@ class Database:
     def list_history(self, limit: int = 50) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             "SELECT * FROM history ORDER BY id DESC LIMIT ?", (int(limit),)
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_audit(self, action: str, detail: str | None = None, at: str | None = None) -> None:
+        timestamp = at or datetime.now().isoformat(timespec="seconds")
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO audit_log(at, action, detail) VALUES (?, ?, ?)",
+                (timestamp, action, detail),
+            )
+
+    def list_audit(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (int(limit),)
         ).fetchall()
         return [dict(row) for row in rows]

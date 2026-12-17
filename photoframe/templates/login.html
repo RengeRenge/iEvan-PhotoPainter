@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}登录 - iEvan PhotoPainter{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>登录后台</h1>
+  <p class="muted">iEvan PhotoPainter 相框管理</p>
+  <form method="post" action="{{ url_for('login') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>用户名
+      <input type="text" name="username" autocomplete="username" required autofocus value="{{ request.form.get('username', 'admin') }}">
+    </label>
+    <label>密码
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit" class="primary">登录</button>
+  </form>
+</section>
+{% endblock %}

@@ -157,6 +157,25 @@ class PipelineCliTest(unittest.TestCase):
             self.assertIn("JSON", err)
             self.assertEqual(config.read_text(encoding="utf-8"), "[onedrive]\ntype = onedrive\ntoken = {}\n")
 
+    def test_passwd_sets_hashed_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out, err = run_cli(["passwd", "--root", tmp, "--password", "secret123"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("管理员密码已设置", out)
+            with Database(Path(tmp) / "data" / "photoframe.db") as db:
+                self.assertEqual(db.get_setting("admin_username"), "admin")
+                stored = db.get_setting("admin_password_hash")
+                self.assertNotIn("secret123", stored)
+                from werkzeug.security import check_password_hash
+
+                self.assertTrue(check_password_hash(stored, "secret123"))
+
+    def test_passwd_rejects_short_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, err = run_cli(["passwd", "--root", tmp, "--password", "123"])
+            self.assertEqual(code, 1)
+            self.assertIn("6 位", err)
+
 
 class SimulateCliTest(unittest.TestCase):
     def test_simulate_with_builtin_sample(self):

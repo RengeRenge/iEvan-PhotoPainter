@@ -81,6 +81,7 @@ def _sync_and_scan(
     rclone_config: Path | None,
     sync_timeout: int,
     sync_runner: Callable[..., Any] | None,
+    backup_config: bool = True,
 ) -> tuple[SyncResult | None, ScanReport]:
     """执行同步（如已配置）→ 仅同步成功时清理源端已删除照片 → 入库。"""
     sync_result: SyncResult | None = None
@@ -88,7 +89,7 @@ def _sync_and_scan(
 
     if rclone_source:
         # 同步前备份 rclone.conf（保留最近一份），防止并发/异常写坏授权配置
-        if rclone_config is not None and Path(rclone_config).is_file():
+        if backup_config and rclone_config is not None and Path(rclone_config).is_file():
             backup_rclone_config(rclone_config)
         sync_result = sync_onedrive(
             rclone_source,
@@ -147,6 +148,7 @@ def run_sync(
     sync_timeout: int = 300,
     now: datetime | None = None,
     sync_runner: Callable[..., Any] | None = None,
+    backup_config: bool = True,
 ) -> tuple[SyncResult | None, ScanReport | None, str | None]:
     """仅同步 OneDrive 并入库（后台「立即同步」/ CLI sync）。
 
@@ -170,6 +172,7 @@ def run_sync(
                 rclone_config=rclone_config,
                 sync_timeout=sync_timeout,
                 sync_runner=sync_runner,
+                backup_config=backup_config,
             )
             return result, report, None
     finally:
@@ -191,6 +194,7 @@ def run_refresh(
     now: datetime | None = None,
     sync_runner: Callable[..., Any] | None = None,
     rng: random.Random | None = None,
+    backup_config: bool = True,
 ) -> RefreshResult:
     """执行一次完整刷新（refresh / next / 后台手动刷新共用的唯一入口）。"""
     now = now or datetime.now()
@@ -218,6 +222,7 @@ def run_refresh(
                 sync_timeout=sync_timeout,
                 sync_runner=sync_runner,
                 rng=rng,
+                backup_config=backup_config,
             )
     finally:
         lock.release()
@@ -240,6 +245,7 @@ def _refresh_locked(
     sync_timeout: int,
     sync_runner: Callable[..., Any] | None,
     rng: random.Random | None,
+    backup_config: bool = True,
 ) -> RefreshResult:
     now_iso = now.isoformat(timespec="seconds")
 
@@ -264,6 +270,7 @@ def _refresh_locked(
             rclone_config=rclone_config,
             sync_timeout=sync_timeout,
             sync_runner=sync_runner,
+            backup_config=backup_config,
         )
     else:
         scan_report = scan_library(

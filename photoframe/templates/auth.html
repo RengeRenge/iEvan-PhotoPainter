@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}OneDrive 授权 - iEvan PhotoPainter{% endblock %}
+{% block content %}
+<h1>OneDrive 授权</h1>
+
+<section class="card">
+  <h2>当前状态</h2>
+  <p>
+    {% if auth_failed %}
+      <span class="badge badge-danger">授权已失效，需要重新授权</span>
+    {% elif last_sync_result == 'ok' %}
+      <span class="badge badge-ok">正常</span>
+    {% elif last_sync_result == 'failed' %}
+      <span class="badge badge-warn">同步失败（非授权问题）</span>
+    {% else %}
+      <span class="badge badge-muted">尚未同步</span>
+    {% endif %}
+  </p>
+  <dl class="kv">
+    <dt>最后同步时间</dt>
+    <dd>{{ last_sync_at or '—' }}</dd>
+    <dt>最后同步结果</dt>
+    <dd>
+      {% if last_sync_result == 'ok' %}成功{% if last_sync_duration is not none %}（{{ last_sync_duration }}s）{% endif %}
+      {% elif last_sync_result == 'failed' %}失败（{{ last_sync_error_type or 'other' }}）
+      {% else %}—{% endif %}
+    </dd>
+    <dt>授权配置文件</dt>
+    <dd>{{ target_config }}{% if not config_exists %}（尚未创建，请先完成首次授权或上传 rclone.conf）{% endif %}</dd>
+    <dt>Remote 名称</dt>
+    <dd><code>[{{ remote }}]</code></dd>
+    <dt>自动同步配置</dt>
+    <dd>{% if sync_configured %}已配置 rclone_source，保存授权后会自动执行一次同步验证{% else %}未配置 rclone_source（config.yaml），保存授权后无法自动验证同步{% endif %}</dd>
+  </dl>
+  {% if last_sync_error %}
+    <p class="error-text">错误信息：{{ last_sync_error }}</p>
+  {% endif %}
+  <p class="muted">授权失效期间不会删除任何本地照片或归档，相框会继续用本地照片轮播；重新授权并同步成功后提示会自动消除。</p>
+</section>
+
+<div class="grid">
+  <section class="card">
+    <h2>方式一：粘贴 token JSON</h2>
+    <p class="muted">在电脑上执行 <code>rclone authorize "onedrive"</code>，把浏览器回调页面或终端中输出的整段 JSON 复制到这里（需包含 access_token、refresh_token、expiry）。只会替换现有 remote 的 <code>token</code> 字段，其余配置保持不变。</p>
+    <form method="post" action="{{ url_for('auth_token') }}" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>token JSON
+        <textarea name="token_json" rows="7" placeholder='{"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}' required spellcheck="false"></textarea>
+      </label>
+      <button type="submit" class="primary">保存并验证同步</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>方式二：上传完整 rclone.conf</h2>
+    <p class="muted">适合首次配置，或需要同时更换 client_id、drive_id 等字段。文件需为 UTF-8 文本，包含 <code>[{{ remote }}]</code> 段且 <code>type = onedrive</code>、带有合法 <code>token</code>。</p>
+    <form method="post" action="{{ url_for('auth_config') }}" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>rclone.conf 文件
+        <input type="file" name="config_file" accept=".conf,.txt,text/plain" required>
+      </label>
+      <button type="submit" class="primary">上传、替换并验证同步</button>
+    </form>
+  </section>
+</div>
+
+<p class="muted security-note">安全说明：两种方式都会先校验格式，写入前自动备份旧配置为 <code>rclone.conf.bak</code>，并设置权限 600；token 内容不会显示在页面、日志或审计记录中。</p>
+{% endblock %}
