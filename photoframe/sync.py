@@ -300,6 +300,112 @@ def _backup_and_write(config_path: Path, new_text: str) -> Path | None:
     return backup
 
 
+def merge_device_auth_into_config(
+    config_text: str,
+    remote: str,
+    token: dict[str, Any],
+    client_id: str,
+    client_secret: str,
+    *,
+    drive_id: str | None = None,
+    drive_type: str | None = None,
+) -> str:
+    """设备码授权写入：更新 token/client_id/client_secret，可选写入 drive_id/drive_type。
+
+    若配置中没有 [remote] 段会自动创建（type = onedrive）；已有 remote 的其他字段（如
+    client_id 之外的 drive_id、其他配置段）保持不变。
+    """
+    validate_token_dict(token)
+    client_id = (client_id or "").strip()
+    client_secret = (client_secret or "").strip()
+    if not client_id:
+        raise ValueError("client_id 不能为空")
+    token_line = "token = " + json.dumps(token, ensure_ascii=False, separators=(",", ":"))
+    desired: dict[str, str] = {
+        "token": token_line,
+        "client_id": f"client_id = {client_id}",
+    }
+    if client_secret:
+        desired["client_secret"] = f"client_secret = {client_secret}"
+    if drive_id:
+        desired["drive_id"] = f"drive_id = {drive_id}"
+    if drive_type:
+        desired["drive_type"] = f"drive_type = {drive_type}"
+
+    lines = config_text.splitlines() if config_text and config_text.strip() else []
+    headers = [m.group(1) for line in lines if (m := _SECTION_RE.match(line))]
+
+    if remote not in headers:
+        section = [f"[{remote}]", "type = onedrive"]
+        for key in ("client_id", "client_secret", "token", "drive_type", "drive_id"):
+            if key in desired:
+                section.append(desired[key])
+        if lines and lines[-1].strip() != "":
+            lines.append("")
+        lines.extend(section)
+        return "\n".join(lines) + "\n"
+
+    existing = _section_values(config_text, remote)
+    remote_type = existing.get("type", "").strip().lower()
+    if remote_type not in ("", "onedrive"):
+        raise ValueError(f"[{remote}] remote 的 type 为 {existing.get('type')!r}，必须是 onedrive")
+
+    start = next(
+        i for i, line in enumerate(lines) if (m := _SECTION_RE.match(line)) and m.group(1) == remote
+    )
+    end = next((i for i in range(start + 1, len(lines)) if _SECTION_RE.match(lines[i])), len(lines))
+
+    new_section: list[str] = []
+    seen: set[str] = set()
+    has_type = False
+    for line in lines[start + 1 : end]:
+        if "=" in line:
+            key = line.split("=", 1)[0].strip().lower()
+            if key == "type":
+                has_type = True
+            if key in desired:
+                if key not in seen:
+                    new_section.append(desired[key])
+                    seen.add(key)
+                continue
+        new_section.append(line)
+    if not has_type:
+        new_section.insert(0, "type = onedrive")
+    for key in ("client_id", "client_secret", "token", "drive_type", "drive_id"):
+        if key in desired and key not in seen:
+            new_section.append(desired[key])
+
+    result = lines[: start + 1] + new_section + lines[end:]
+    return "\n".join(result) + "\n"
+
+
+def update_device_auth(
+    config_path: str | Path,
+    token: dict[str, Any],
+    client_id: str,
+    client_secret: str,
+    *,
+    remote: str = DEFAULT_REMOTE,
+    drive_id: str | None = None,
+    drive_type: str | None = None,
+) -> Path | None:
+    """设备码授权写入 rclone.conf（自动备份旧配置并设 600 权限）。"""
+    config_path = Path(config_path)
+    current_text = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
+    merged = merge_device_auth_into_config(
+        current_text,
+        remote,
+        token,
+        client_id,
+        client_secret,
+        drive_id=drive_id,
+        drive_type=drive_type,
+    )
+    backup = _backup_and_write(config_path, merged)
+    logger.info("设备码授权已写入 [%s]（已同步 client_id/client_secret，旧配置备份: %s）", remote, backup)
+    return backup
+
+
 def update_rclone_token(
     config_path: str | Path,
     token: str | dict[str, Any],

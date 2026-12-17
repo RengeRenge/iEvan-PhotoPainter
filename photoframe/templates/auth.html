@@ -26,7 +26,7 @@
       {% else %}—{% endif %}
     </dd>
     <dt>授权配置文件</dt>
-    <dd>{{ target_config }}{% if not config_exists %}（尚未创建，请先完成首次授权或上传 rclone.conf）{% endif %}</dd>
+    <dd>{{ target_config }}{% if not config_exists %}（尚未创建，设备码授权会自动创建）{% endif %}</dd>
     <dt>Remote 名称</dt>
     <dd><code>[{{ remote }}]</code></dd>
     <dt>自动同步配置</dt>
@@ -38,9 +38,81 @@
   <p class="muted">授权失效期间不会删除任何本地照片或归档，相框会继续用本地照片轮播；重新授权并同步成功后提示会自动消除。</p>
 </section>
 
+{% if pending_device %}
+<section class="card" id="device-panel" data-poll-url="{{ url_for('auth_device_poll') }}" data-csrf="{{ csrf_token() }}">
+  <h2>设备码授权进行中</h2>
+  <p>请用手机或电脑浏览器打开下面的微软授权页面，输入验证码并登录微软账号、点击「接受」：</p>
+  <p class="device-code">{{ pending_device.user_code }}</p>
+  <p><a class="button" href="{{ pending_device.verification_uri }}" target="_blank" rel="noopener">打开微软授权页面</a></p>
+  <p class="muted">授权地址：<code>{{ pending_device.verification_uri }}</code>；验证码：<code>{{ pending_device.user_code }}</code>（通常 15 分钟内有效）。</p>
+  <form method="post" action="{{ url_for('auth_device_poll') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="primary">我已完成授权，检查状态</button>
+  </form>
+  <p class="muted" id="device-status">等待你在浏览器中完成授权…页面会自动检查状态。</p>
+  <script>
+    (function () {
+      var panel = document.getElementById('device-panel');
+      if (!panel) { return; }
+      var statusEl = document.getElementById('device-status');
+      var pollUrl = panel.dataset.pollUrl;
+      var csrf = panel.dataset.csrf;
+      var stopped = false;
+      function poll() {
+        if (stopped) { return; }
+        var body = new URLSearchParams();
+        body.set('csrf_token', csrf);
+        fetch(pollUrl, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'X-Requested-With': 'XMLHttpRequest',
+            'Accept': 'application/json'
+          },
+          body: body.toString()
+        }).then(function (resp) { return resp.json(); }).then(function (data) {
+          if (data.status === 'pending') {
+            statusEl.textContent = data.message || '等待你在浏览器中完成授权…';
+            setTimeout(poll, 3000);
+          } else {
+            stopped = true;
+            statusEl.textContent = data.message || '';
+            window.location.href = data.redirect || window.location.href;
+          }
+        }).catch(function () {
+          setTimeout(poll, 5000);
+        });
+      }
+      setTimeout(poll, 2000);
+    })();
+  </script>
+</section>
+{% else %}
+<section class="card">
+  <h2>方式一：设备码一键授权（推荐）</h2>
+  {% if oauth_configured %}
+    <p class="muted">点击后生成一次性验证码；用手机或电脑浏览器登录微软账号并同意授权即可，后台会自动获取 token、写入 rclone.conf 并验证同步。无需安装 rclone、无需粘贴 token。</p>
+    <form method="post" action="{{ url_for('auth_device_start') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="primary">生成授权验证码</button>
+    </form>
+  {% else %}
+    <p class="muted">尚未配置自建 Azure 应用（<code>oauth_client_id</code> / <code>oauth_client_secret</code>）。请先完成以下一次性配置：</p>
+    <ol class="steps">
+      <li>在 Azure 门户「应用注册」新建应用：账户类型选「任何组织目录中的账户和个人 Microsoft 账户」，平台选「Web」，重定向 URI 填 <code>http://localhost:53682/</code>。</li>
+      <li>在「证书和密码」新建客户端密码并复制「值」；在「身份验证」中把「允许公共客户端流」设为「是」。</li>
+      <li>在「API 权限」添加 Microsoft Graph 委托权限：<code>Files.Read</code>、<code>Files.ReadWrite</code>、<code>Files.Read.All</code>、<code>Files.ReadWrite.All</code>、<code>offline_access</code>、<code>User.Read</code>、<code>Sites.Read.All</code>。</li>
+      <li>在 <code>config/config.yaml</code> 中填入 <code>oauth_client_id</code> 与 <code>oauth_client_secret</code>（<code>oauth_tenant</code> 默认 <code>common</code>），然后刷新本页。</li>
+    </ol>
+    <p class="muted">当前 oauth_tenant：<code>{{ oauth_tenant }}</code></p>
+  {% endif %}
+</section>
+{% endif %}
+
 <div class="grid">
   <section class="card">
-    <h2>方式一：粘贴 token JSON</h2>
+    <h2>方式二：粘贴 token JSON</h2>
     <p class="muted">在电脑上执行 <code>rclone authorize "onedrive"</code>，把浏览器回调页面或终端中输出的整段 JSON 复制到这里（需包含 access_token、refresh_token、expiry）。只会替换现有 remote 的 <code>token</code> 字段，其余配置保持不变。</p>
     <form method="post" action="{{ url_for('auth_token') }}" autocomplete="off">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -52,7 +124,7 @@
   </section>
 
   <section class="card">
-    <h2>方式二：上传完整 rclone.conf</h2>
+    <h2>方式三：上传完整 rclone.conf</h2>
     <p class="muted">适合首次配置，或需要同时更换 client_id、drive_id 等字段。文件需为 UTF-8 文本，包含 <code>[{{ remote }}]</code> 段且 <code>type = onedrive</code>、带有合法 <code>token</code>。</p>
     <form method="post" action="{{ url_for('auth_config') }}" enctype="multipart/form-data">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -64,5 +136,5 @@
   </section>
 </div>
 
-<p class="muted security-note">安全说明：两种方式都会先校验格式，写入前自动备份旧配置为 <code>rclone.conf.bak</code>，并设置权限 600；token 内容不会显示在页面、日志或审计记录中。</p>
+<p class="muted security-note">安全说明：所有方式都会先校验格式，写入前自动备份旧配置为 <code>rclone.conf.bak</code>，并设置权限 600；token 内容不会显示在页面、日志或审计记录中。</p>
 {% endblock %}

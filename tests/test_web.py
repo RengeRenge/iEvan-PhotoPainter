@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from PIL import Image
 from werkzeug.security import generate_password_hash
@@ -13,7 +14,7 @@ from werkzeug.security import generate_password_hash
 from photoframe.config import Paths
 from photoframe.log import close_logging, setup_logging
 from photoframe.storage import Database
-from photoframe.web import create_app
+from photoframe.web import OAuthHttpError, OAuthNetworkError, create_app
 
 OLD_CONFIG = """[onedrive]
 type = onedrive
@@ -81,7 +82,7 @@ class WebAuthTest(unittest.TestCase):
         close_logging()
         self._tmp.cleanup()
 
-    def write_config(self, rclone_source: str | None = "onedrive:album"):
+    def write_config(self, rclone_source: str | None = "onedrive:album", oauth: bool = False):
         lines = [
             "rclone_bin: rclone",
             "sync_timeout: 30",
@@ -90,6 +91,14 @@ class WebAuthTest(unittest.TestCase):
         ]
         if rclone_source is not None:
             lines.append(f"rclone_source: {rclone_source}")
+        if oauth:
+            lines.extend(
+                [
+                    "oauth_client_id: test-client-id",
+                    "oauth_client_secret: test-client-secret",
+                    "oauth_tenant: common",
+                ]
+            )
         self.paths.app_config_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def make_client(self, runner=None):
@@ -205,8 +214,9 @@ class WebAuthTest(unittest.TestCase):
         self.assertIn("invalid_grant", text)
         self.assertNotIn("<script>alert(1)</script>", text)
         self.assertIn("&lt;script&gt;", text)
-        self.assertIn("方式一：粘贴 token JSON", text)
-        self.assertIn("方式二：上传完整 rclone.conf", text)
+        self.assertIn("方式一：设备码一键授权（推荐）", text)
+        self.assertIn("方式二：粘贴 token JSON", text)
+        self.assertIn("方式三：上传完整 rclone.conf", text)
         self.assertIn(str(self.rclone_conf), text)
 
     # ---- 粘贴 token JSON 重新授权 ----
@@ -337,6 +347,211 @@ class WebAuthTest(unittest.TestCase):
         body = resp.get_data(as_text=True)
         self.assertIn("保存失败", body)
         self.assertEqual(self.rclone_conf.read_text(encoding="utf-8"), OLD_CONFIG)
+
+    # ---- 设备码一键授权（Device Code Flow） ----
+
+    DEVICE_CODE_PAYLOAD = {
+        "device_code": "device-code-123",
+        "user_code": "ABCD-1234",
+        "verification_uri": "https://microsoft.com/devicelogin",
+        "expires_in": 900,
+        "interval": 5,
+        "message": "To sign in, use a web browser to open the page...",
+    }
+    DEVICE_TOKEN_PAYLOAD = {
+        "access_token": "device-access-secret",
+        "token_type": "Bearer",
+        "refresh_token": "device-refresh-secret",
+        "expires_in": 3600,
+    }
+    JSON_HEADERS = {"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"}
+
+    def start_device_flow(self, client):
+        page = client.get("/auth")
+        token = extract_csrf(page)
+        with mock.patch(
+            "photoframe.web._oauth_post_form",
+            return_value=dict(self.DEVICE_CODE_PAYLOAD),
+        ):
+            resp = client.post(
+                "/auth/device/start",
+                data={"csrf_token": token},
+                follow_redirects=True,
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("ABCD-1234", resp.get_data(as_text=True))
+        return extract_csrf(resp)
+
+    def test_device_auth_setup_guide_when_not_configured(self):
+        client = self.logged_in_client()
+        text = client.get("/auth").get_data(as_text=True)
+        self.assertIn("尚未配置自建 Azure 应用", text)
+        self.assertIn("oauth_client_id", text)
+        token = extract_csrf(client.get("/auth"))
+        resp = client.post(
+            "/auth/device/start", data={"csrf_token": token}, follow_redirects=True
+        )
+        self.assertIn("尚未配置 oauth_client_id", resp.get_data(as_text=True))
+
+    def test_device_auth_start_shows_code_and_link(self):
+        self.write_config(oauth=True)
+        client = self.logged_in_client()
+        page = client.get("/auth")
+        self.assertIn("生成授权验证码", page.get_data(as_text=True))
+        token = extract_csrf(page)
+        with mock.patch(
+            "photoframe.web._oauth_post_form",
+            return_value=dict(self.DEVICE_CODE_PAYLOAD),
+        ) as mocked:
+            resp = client.post(
+                "/auth/device/start",
+                data={"csrf_token": token},
+                follow_redirects=True,
+            )
+        body = resp.get_data(as_text=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("设备码授权进行中", body)
+        self.assertIn("ABCD-1234", body)
+        self.assertIn("https://microsoft.com/devicelogin", body)
+        self.assertIn("data-poll-url", body)
+        args, kwargs = mocked.call_args
+        url, form = args[0], args[1]
+        self.assertTrue(url.endswith("/common/oauth2/v2.0/devicecode"))
+        self.assertEqual(form["client_id"], "test-client-id")
+        self.assertIn("Files.ReadWrite.All", form["scope"])
+        self.assertNotIn("client_secret", form)
+        with Database(self.paths.db_path) as db:
+            actions = [a["action"] for a in db.list_audit()]
+            self.assertIn("device_auth_start", actions)
+
+    def test_device_auth_poll_pending_then_success(self):
+        self.write_config(oauth=True)
+        with Database(self.paths.db_path) as db:
+            db.set_state("sync_auth_failed", 1)
+            db.set_state("last_sync_result", "failed")
+            db.set_state("last_sync_error_type", "auth")
+        client = self.logged_in_client(runner=mirror_runner(self.remote, returncode=0))
+        csrf = self.start_device_flow(client)
+
+        side_effects = [
+            OAuthHttpError(400, {"error": "authorization_pending"}),
+            dict(self.DEVICE_TOKEN_PAYLOAD),
+        ]
+        with mock.patch("photoframe.web._oauth_post_form", side_effect=side_effects), mock.patch(
+            "photoframe.web._oauth_get_json",
+            return_value={"id": "drive-abc", "driveType": "personal"},
+        ):
+            pending = client.post(
+                "/auth/device/poll",
+                data={"csrf_token": csrf},
+                headers=self.JSON_HEADERS,
+            )
+            self.assertEqual(pending.status_code, 200)
+            pending_data = pending.get_json()
+            self.assertEqual(pending_data["status"], "pending")
+
+            success = client.post(
+                "/auth/device/poll",
+                data={"csrf_token": csrf},
+                headers=self.JSON_HEADERS,
+            )
+            self.assertEqual(success.status_code, 200)
+            success_data = success.get_json()
+            self.assertEqual(success_data["status"], "success")
+            self.assertIn("设备码授权成功", success_data["message"])
+            self.assertIn("同步验证通过", success_data["message"])
+            self.assertNotIn("device-refresh-secret", success.get_data(as_text=True))
+            self.assertNotIn("device-access-secret", success.get_data(as_text=True))
+
+        updated = self.rclone_conf.read_text(encoding="utf-8")
+        self.assertIn("device-refresh-secret", updated)
+        self.assertIn("client_id = test-client-id", updated)
+        self.assertIn("client_secret = test-client-secret", updated)
+        self.assertIn("drive_id = drive-abc", updated)
+        self.assertIn("drive_type = personal", updated)
+        self.assertIn("type = onedrive", updated)
+        self.assertIn("[other]", updated)
+        backup = self.tmp / "rclone.conf.bak"
+        self.assertTrue(backup.is_file())
+        self.assertIn("old-ref", backup.read_text(encoding="utf-8"))
+
+        with Database(self.paths.db_path) as db:
+            self.assertEqual(db.get_state("sync_auth_failed"), 0)
+            self.assertEqual(db.get_state("last_sync_result"), "ok")
+            self.assertEqual(len(db.all_photos()), 1)
+            self.assertIn("auth_updated", [a["action"] for a in db.list_audit()])
+            self.assertEqual(len(db.list_history()), 0)  # 授权只同步，不刷屏
+
+        log_text = self.paths.log_file.read_text(encoding="utf-8")
+        self.assertNotIn("device-refresh-secret", log_text)
+        self.assertNotIn("device-access-secret", log_text)
+
+        # 成功页面不再显示进行中面板
+        after = client.get("/auth").get_data(as_text=True)
+        self.assertNotIn("设备码授权进行中", after)
+        self.assertIn("正常", after)
+
+    def test_device_auth_poll_when_pending_cleared_and_declined(self):
+        self.write_config(oauth=True)
+        client = self.logged_in_client()
+        token = extract_csrf(client.get("/auth"))
+        no_pending = client.post(
+            "/auth/device/poll", data={"csrf_token": token}, headers=self.JSON_HEADERS
+        )
+        self.assertEqual(no_pending.get_json()["status"], "error")
+
+        csrf = self.start_device_flow(client)
+        with mock.patch(
+            "photoframe.web._oauth_post_form",
+            side_effect=OAuthHttpError(
+                400, {"error": "authorization_declined", "error_description": "user declined"}
+            ),
+        ):
+            declined = client.post(
+                "/auth/device/poll", data={"csrf_token": csrf}, headers=self.JSON_HEADERS
+            )
+        data = declined.get_json()
+        self.assertEqual(data["status"], "error")
+        self.assertIn("拒绝", data["message"])
+        # 被拒绝后 pending 已清除
+        again = client.post(
+            "/auth/device/poll", data={"csrf_token": csrf}, headers=self.JSON_HEADERS
+        )
+        self.assertIn("没有进行中的设备码授权", again.get_json()["message"])
+
+    def test_device_auth_start_network_error_shows_friendly_message(self):
+        self.write_config(oauth=True)
+        client = self.logged_in_client()
+        token = extract_csrf(client.get("/auth"))
+        with mock.patch(
+            "photoframe.web._oauth_post_form", side_effect=OAuthNetworkError("timed out")
+        ):
+            resp = client.post(
+                "/auth/device/start", data={"csrf_token": token}, follow_redirects=True
+            )
+        self.assertIn("无法连接微软登录服务", resp.get_data(as_text=True))
+
+    def test_device_auth_creates_missing_rclone_config(self):
+        self.rclone_conf.unlink()
+        self.write_config(oauth=True)
+        client = self.logged_in_client(runner=mirror_runner(self.remote, returncode=0))
+        csrf = self.start_device_flow(client)
+        with mock.patch(
+            "photoframe.web._oauth_post_form", return_value=dict(self.DEVICE_TOKEN_PAYLOAD)
+        ), mock.patch(
+            "photoframe.web._oauth_get_json",
+            return_value={"id": "drive-new", "driveType": "personal"},
+        ):
+            resp = client.post(
+                "/auth/device/poll", data={"csrf_token": csrf}, headers=self.JSON_HEADERS
+            )
+        self.assertEqual(resp.get_json()["status"], "success")
+        created = self.rclone_conf.read_text(encoding="utf-8")
+        self.assertIn("[onedrive]", created)
+        self.assertIn("type = onedrive", created)
+        self.assertIn("device-refresh-secret", created)
+        self.assertIn("drive_id = drive-new", created)
+        self.assertFalse((self.tmp / "rclone.conf.bak").exists())
 
 
 if __name__ == "__main__":

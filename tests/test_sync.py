@@ -11,10 +11,12 @@ from photoframe.sync import (
     build_sync_command,
     classify_rclone_error,
     install_rclone_config,
+    merge_device_auth_into_config,
     merge_token_into_config,
     redact,
     summarize_error,
     sync_onedrive,
+    update_device_auth,
     update_rclone_token,
     validate_rclone_config_text,
     validate_token_json,
@@ -168,6 +170,59 @@ class AuthConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
                 update_rclone_token(Path(tmp) / "missing.conf", json.dumps(TOKEN))
+
+    def test_device_auth_merge_updates_existing_section(self):
+        merged = merge_device_auth_into_config(
+            SAMPLE_CONFIG,
+            "onedrive",
+            TOKEN,
+            "my-client-id",
+            "my-client-secret",
+            drive_id="drive-new",
+            drive_type="personal",
+        )
+        self.assertIn("client_id = my-client-id", merged)
+        self.assertIn("client_secret = my-client-secret", merged)
+        self.assertIn("drive_id = drive-new", merged)
+        self.assertIn("drive_type = personal", merged)
+        self.assertIn("ref-new", merged)
+        self.assertNotIn("ref-old", merged)
+        self.assertNotIn("cid-123", merged)
+        self.assertIn("[other]", merged)
+        self.assertIn("type = local", merged)
+
+    def test_device_auth_merge_creates_missing_section(self):
+        merged = merge_device_auth_into_config(
+            "", "onedrive", TOKEN, "my-client-id", "my-client-secret", drive_id="d1", drive_type="personal"
+        )
+        self.assertIn("[onedrive]", merged)
+        self.assertIn("type = onedrive", merged)
+        self.assertIn("client_id = my-client-id", merged)
+        self.assertIn("client_secret = my-client-secret", merged)
+        self.assertIn("drive_id = d1", merged)
+        self.assertIn("drive_type = personal", merged)
+        parsed = validate_rclone_config_text(merged, remote="onedrive")
+        self.assertEqual(parsed["refresh_token"], "ref-new")
+
+    def test_device_auth_rejects_non_onedrive_section(self):
+        text = "[onedrive]\ntype = local\ntoken = {}\n"
+        with self.assertRaises(ValueError):
+            merge_device_auth_into_config(text, "onedrive", TOKEN, "cid", "csec")
+
+    def test_update_device_auth_backs_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "rclone.conf"
+            config.write_text(SAMPLE_CONFIG, encoding="utf-8")
+            backup = update_device_auth(
+                config, TOKEN, "my-client-id", "my-client-secret", remote="onedrive", drive_id="d1", drive_type="personal"
+            )
+            self.assertEqual(backup, Path(tmp) / "rclone.conf.bak")
+            self.assertIn("ref-old", backup.read_text(encoding="utf-8"))
+            updated = config.read_text(encoding="utf-8")
+            self.assertIn("ref-new", updated)
+            self.assertIn("client_id = my-client-id", updated)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
 
     def test_install_full_config_validates(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -107,13 +107,17 @@ class Paths:
 
 @dataclass(frozen=True)
 class AppConfig:
-    """config/config.yaml 的非敏感配置（平铺 key: value）。"""
+    """config/config.yaml 的配置（平铺 key: value）。"""
 
     rclone_bin: str = "rclone"
     rclone_source: str = ""  # 形如 onedrive:相册目录
     rclone_config: Path | None = None
     display_mode: str = "sim"  # PC 开发用 sim；实机部署改为 epd
     sync_timeout: int = 300
+    # 设备码一键授权的自建 Azure 应用（需与 rclone.conf 中的 client_id/client_secret 一致）
+    oauth_client_id: str = ""
+    oauth_client_secret: str = ""
+    oauth_tenant: str = "common"
 
 
 def load_app_config(path: str | Path) -> AppConfig:
@@ -141,4 +145,7 @@ def load_app_config(path: str | Path) -> AppConfig:
         rclone_config=Path(values["rclone_config"]) if values.get("rclone_config") else None,
         display_mode=values.get("display_mode", "sim") or "sim",
         sync_timeout=timeout,
+        oauth_client_id=values.get("oauth_client_id", ""),
+        oauth_client_secret=values.get("oauth_client_secret", ""),
+        oauth_tenant=values.get("oauth_tenant", "common") or "common",
     )

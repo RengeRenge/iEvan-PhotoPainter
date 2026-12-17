@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 项目名 | iEvan PhotoPainter |
-| 版本 | v1.3（需求基线） |
+| 版本 | v1.4（需求基线） |
 | 日期 | 2026-12-17 |
 | 状态 | 开发中（M1 已完成） |
 | 硬件 | Waveshare RPi Zero PhotoPainter（SKU 33137，PhotoPainter B）+ Raspberry Pi Zero 2 W |
@@ -187,7 +187,7 @@
 ├── cache/                   # 转码缓存 BMP（可随时清空重建）
 ├── data/photoframe.db       # SQLite
 ├── logs/photoframe.log      # 运行日志（轮转）
-└── config/config.yaml       # 非敏感配置（含 rclone 可执行文件、remote:相册目录 等）
+└── config/config.yaml       # 配置（rclone 可执行文件、remote:相册目录、display_mode、oauth_client_id/oauth_client_secret/oauth_tenant；含 secret，权限 600）
 ~/.config/rclone/rclone.conf # 相框专用的 OneDrive 授权 token（权限 600，运行用户可写）
 ~/.config/rclone/rclone.conf.bak # 重新授权/写入前的上一份配置备份（权限 600）
 ```
@@ -222,6 +222,10 @@
   - 不与其他设备共用同一份 token（多端共用会因 refresh token 轮换导致 `invalid_grant`）。
 - **认证失败识别**：rclone 退出非 0 且 stderr 命中认证类错误（`invalid_grant`、`token expired`、`Unauthenticated`、`invalid_client`、`unauthorized`、`401` 等）时，标记 `sync_auth_failed=1` 并记录脱敏后的错误摘要；仍按同步失败处理：**不执行任何本地删除**，继续使用本地照片轮播。
 - **重新授权（无需 SSH/串口）**：
+  - **设备码一键授权（推荐，v1.4）**：后台「OneDrive 授权」页点击「生成授权验证码」，调用微软 OAuth 2.0 Device Code Flow（`login.microsoftonline.com/{tenant}/oauth2/v2.0/devicecode`），页面显示 8 位验证码与微软授权链接（自动轮询 `token` 端点）；用户在手机/电脑浏览器登录微软账号并同意后，后台自动换取 token、调用 Graph `/me/drive` 获取默认 `drive_id`、写入 `rclone.conf` 并自动验证同步。无需 PC 安装 rclone、无需粘贴 JSON。
+    - 使用自建 Azure 应用：`config/config.yaml` 配置 `oauth_client_id`、`oauth_client_secret`、`oauth_tenant`（默认 `common`）；写入配置时同步更新 `rclone.conf` 的 `client_id`/`client_secret`/`drive_id`/`drive_type`，保证 rclone 后续可自动刷新 token；`rclone.conf` 不存在时会自动创建 `[onedrive]` 段；
+    - 需在 Azure 应用注册中配置「允许公共客户端流 = 是」与委托权限：`Files.Read`、`Files.ReadWrite`、`Files.Read.All`、`Files.ReadWrite.All`、`offline_access`、`User.Read`、`Sites.Read.All`；
+    - 授权配置缺失时，页面直接展示上述配置步骤；设备码/授权响应中的 token 不写入页面、日志与审计记录。
   - 在任意一台电脑上执行 `rclone authorize "onedrive"`，把输出的 token JSON 粘贴到 Web 后台「OneDrive 授权」页（或上传完整的 `rclone.conf`）；
   - 服务端校验输入格式（token JSON 必须为对象且包含 `access_token`、`refresh_token`、`expiry`），合并进现有 remote 段（不破坏 `client_id` / `drive_id` 等其他字段）或校验后整份替换；
   - 写入前自动备份旧配置，原子写入并设权限 600；**token 内容不回显到页面、不写入日志**；
@@ -296,7 +300,7 @@
 | 单张调整 | 画布拖拽 + 缩放条 + 旋转（0/90/180/270 快捷 + 任意角度）+ 六色模拟预览；保存（更新旋转/裁剪参数并失效缓存）；恢复默认；「仅重刷当前图」；所有调整只写数据库参数，不修改原图 |
 | 批量/重置 | 设置页提供「全部照片恢复默认调整」（保留启用状态），同样是非破坏、可逆操作 |
 | 操作 | `立即刷新`（完整流程，含同步与选下一张）、`换下一张`（不等同步，直接选下一张）、`立即同步 OneDrive`、`重新转码`（清本图缓存并重建） |
-| OneDrive 授权 | 显示授权状态（正常/已失效）、最后成功同步时间与错误摘要；「重新授权」表单：粘贴 `rclone authorize "onedrive"` 输出的 token JSON（合并进现有 remote）或上传完整 `rclone.conf`；保存前校验格式、自动备份旧配置并设权限 600；保存后自动执行一次同步验证并更新状态；页面与日志均不回显 token |
+| OneDrive 授权 | 显示授权状态（正常/已失效）、最后成功同步时间与错误摘要；**方式一（推荐）设备码一键授权**：点击生成验证码/授权链接，后台自动轮询完成授权并写入 `rclone.conf`、验证同步（未配置 Azure 应用时展示注册步骤）；方式二：粘贴 `rclone authorize "onedrive"` 输出的 token JSON（合并进现有 remote）；方式三：上传完整 `rclone.conf`；保存前校验格式、自动备份旧配置并设权限 600；保存后自动执行一次同步验证并更新状态；页面与日志均不回显 token |
 | 日志 | 按时间倒序展示最近日志（默认 300 行，可调），按级别筛选（INFO/WARN/ERROR），支持下载完整日志；自动刷新按钮 |
 | 设置 | 刷新间隔（默认 4 小时，≥1）、静音时段（默认 23:00–07:00）、选图模式（洗牌/纯随机）、自动同步开关、后台账号密码修改、默认图上传/更换 |
 
@@ -603,10 +607,12 @@ WantedBy=timers.target
 | 2026-12-17 | 非破坏性 | 编辑（旋转/裁剪/缩放/停用）只存参数、不改原图；归档只读；后台不提供删除按钮；缓存可重建 |
 | 2026-12-17 | 删除语义 | 不设开关：OneDrive 为唯一事实源，`rclone sync` 后仅在一次同步成功时自动清理已从 OneDrive 删除的照片（本地原图、归档、缓存、DB 记录、选图队列）；同步失败不清理 |
 | 2026-12-17 | OneDrive 授权维护 | 相框使用独立 token、统一运行用户与 `--config`、所有 rclone 调用串行并同步前备份配置；识别认证失败后不删本地照片、后台提示并提供「重新授权」（粘贴 token JSON 或上传 `rclone.conf`，写入前校验/备份/600 权限，写入后自动同步验证）；可选提醒留待 M4 |
+| 2026-12-17 | 设备码一键授权 | Web 后台新增微软 Device Code Flow：页面生成验证码/授权链接并自动轮询，换取 token 后写入 rclone.conf（同步 client_id/client_secret/drive_id/drive_type）并自动验证同步；使用自建 Azure 应用（config.yaml 配置 oauth_*）；保留 token JSON 与 rclone.conf 上传作为备用方式 |
 
 > v1.1 修订：新增单张旋转（§5.3、§5.7、§6、§7.3、AC-6）与原图归档（§4.1、§5.1、§5.11、AC-11）。
 > v1.2 修订：删除语义改为跟随 OneDrive 自动清理（§5.1、§5.9、§5.11、§7.1、AC-12），rclone 改回 `sync`；编辑操作仍保持非破坏性。
 > v1.3 修订：补充 OneDrive 授权维护与后台重新授权（§4.4、FR-1a、FR-7、FR-9、§6、§8.1、AC-13、M2/M3）。
+> v1.4 修订：OneDrive 授权新增设备码一键授权（Device Code Flow）（§4.4、FR-1a、FR-7、§12）。
 
 ---
 
