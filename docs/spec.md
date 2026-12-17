@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 项目名 | iEvan PhotoPainter |
-| 版本 | v1.5（需求基线） |
+| 版本 | v1.6（需求基线） |
 | 日期 | 2026-12-17 |
 | 状态 | 开发中（M1 已完成） |
 | 硬件 | Waveshare RPi Zero PhotoPainter（SKU 33137，PhotoPainter B）+ Raspberry Pi Zero 2 W |
@@ -223,7 +223,7 @@
 - **认证失败识别**：rclone 退出非 0 且 stderr 命中认证类错误（`invalid_grant`、`token expired`、`Unauthenticated`、`invalid_client`、`unauthorized`、`401` 等）时，标记 `sync_auth_failed=1` 并记录脱敏后的错误摘要；仍按同步失败处理：**不执行任何本地删除**，继续使用本地照片轮播。
 - **重新授权（无需 SSH/串口）**：
   - **设备码一键授权（推荐，v1.4）**：后台「OneDrive 授权」页点击「生成授权验证码」，调用微软 OAuth 2.0 Device Code Flow（`login.microsoftonline.com/{tenant}/oauth2/v2.0/devicecode`），页面显示 8 位验证码与微软授权链接（自动轮询 `token` 端点）；用户在手机/电脑浏览器登录微软账号并同意后，后台自动换取 token、调用 Graph `/me/drive` 获取默认 `drive_id`、写入 `rclone.conf` 并自动验证同步。无需 PC 安装 rclone、无需粘贴 JSON。
-    - 使用自建 Azure 应用：`config/config.yaml` 配置 `oauth_client_id`、可选 `oauth_client_secret`、`oauth_tenant`（默认 `common`）；**推荐使用公共客户端（不创建/不填写 `oauth_client_secret`，v1.5）**，不存在客户端密码过期问题，长期无需手动轮换；若填写 secret（最长 2 年）则按机密客户端使用；写入配置时同步更新 `rclone.conf` 的 `client_id`（有 secret 时写入，无 secret 时移除该字段）及 `drive_id`/`drive_type`，保证 rclone 后续可自动刷新 token；`rclone.conf` 不存在时会自动创建 `[onedrive]` 段；
+    - 使用自建 Azure 应用：`config/config.yaml` 配置 `oauth_client_id`、可选 `oauth_client_secret`、`oauth_tenant`（默认 `common`）；**推荐使用公共客户端（不创建/不填写 `oauth_client_secret`，v1.5）**，不存在客户端密码过期问题，长期无需手动轮换；若填写 secret（最长 2 年）则按机密客户端使用；写入配置时同步更新 `rclone.conf` 的 `client_id`（有 secret 时写入，无 secret 时移除该字段）及 `drive_id`/`drive_type`，保证 rclone 后续可自动刷新 token；`rclone.conf` 不存在时会自动创建 `[onedrive]` 段；详细注册与配置步骤见 §8.4；
     - 需在 Azure 应用注册中配置「允许公共客户端流 = 是」与委托权限：`Files.Read`、`Files.ReadWrite`、`Files.Read.All`、`Files.ReadWrite.All`、`offline_access`、`User.Read`、`Sites.Read.All`；公共客户端无需创建客户端密码；
     - 授权配置缺失时，页面直接展示上述配置步骤；设备码/授权响应中的 token 不写入页面、日志与审计记录。
   - 在任意一台电脑上执行 `rclone authorize "onedrive"`，把输出的 token JSON 粘贴到 Web 后台「OneDrive 授权」页（或上传完整的 `rclone.conf`）；
@@ -540,10 +540,91 @@ WantedBy=timers.target
 1. 读卡器到位 → 电脑烧录 Raspberry Pi OS Lite 64-bit，Imager 预配置：主机名 `ievan`、2.4G Wi-Fi、SSH、用户名密码、时区 Asia/Shanghai；改 `config.txt` / `cmdline.txt`（§3.3）。
 2. 插卡上电 → 串口确认启动日志 / `ping ievan.local`。
 3. SSH 登录 → 安装依赖、部署 `/opt/photoframe`。
-4. 配置 rclone OneDrive（可在电脑上授权后拷贝 `rclone.conf`）并验证首次 `photoframe sync`。
+4. 配置 rclone OneDrive：按 §8.4 注册 Azure 应用并在 Web 后台「OneDrive 授权」页完成设备码一键授权（或在电脑上 `rclone authorize "onedrive"` 后粘贴 token JSON / 拷贝 `rclone.conf`），并验证首次 `photoframe sync`。
 5. 手动跑 `photoframe refresh --force` 验证刷屏。
 6. 启用 `photoframe-web.service` 与 `photoframe.timer`；浏览器打开 `http://ievan.local:8080` 验收。
 7. （可选）安装 Tailscale 实现外网访问后台与 SSH。
+
+### 8.4 OneDrive 应用注册与授权配置（设备码一键授权，推荐）
+
+> 实现对应 v1.4/v1.5：Web 后台设备码一键授权支持公共客户端（无 `oauth_client_secret`），授权一次后由 rclone 自动刷新 token，无需定期轮换密钥。
+
+#### 8.4.1 为什么自建 Azure 应用
+
+- rclone 共享的公共 `client_id` 正在被淘汰（rclone 源码提示共享 `client_id` 将在 2026 年内停用，2027-04-01 起严格限流），不适合长期使用；
+- 自建应用可启用**公共客户端流程（Device Code Flow）**：不创建客户端密码就不存在“最长 2 年过期需手动轮换”的问题；
+- 不要与多台设备共用同一份 token，也不要把 `config/config.yaml`、`rclone.conf` 提交进 Git（`.gitignore` 已忽略）。
+
+#### 8.4.2 一次性配置步骤（Azure 门户）
+
+1. **准备可用的 Azure 租户**：使用个人微软账号登录 `https://portal.azure.com`（或 `https://entra.microsoft.com`）。若报「所选的用户帐户在租户 “Microsoft Services” 中不存在，且无法访问应用程序 `c44b4083-3bb0-49c1-b47d-974e53cbdf3c`」：用同一账号到 `https://azure.microsoft.com/free`（或 `https://signup.azure.com`）注册免费 Azure 账户以创建新租户（默认目录），再用无痕窗口登录门户并确认右上角已切到该新租户。注册时：
+   - 「国家/地区」必须与电话区号一致（中国大陆选「中国」+86；香港选「香港特别行政区」+852），否则会提示「电话号码无效」；该选项后续不可更改，按真实账单地址填写；
+   - 出现「此体验处于预览状态，在你的区域不可用 / 仍然可以使用当前体验完成注册」时，点击「转到当前注册门户」继续即可；
+   - 应用注册本身免费；若需绑定银行卡验证身份，注意不要创建付费资源。
+2. **注册应用**：应用注册 → 新注册：
+   - 名称：任意（如 `iEvan PhotoPainter`）；
+   - 支持的账户类型：**任何组织目录中的账户和个人 Microsoft 账户**（Multitenant + personal）；
+   - 重定向 URI：设备码流程不依赖回调，可不添加平台；如添加平台，可选「移动和桌面应用程序」（或 Web）并填 `http://localhost:53682/`（与 rclone 默认回调一致）；
+   - 注册后在「概述」复制 **应用程序(客户端) ID**。
+3. **开启公共客户端流**：应用左侧「身份验证」（Authentication）→ 页面底部「高级设置」（Advanced settings）→ **允许公共客户端流 = 是** → 顶部「保存」。
+4. **不创建客户端密码**（推荐）：不需要在「证书和密码」中新建密码，公共客户端无密码过期问题。
+   - 备选：若使用机密客户端，可创建客户端密码并填入 `oauth_client_secret`；密码最长 2 年（站内通常 90 天 / 1 年 / 2 年 / 自定义最多 24 个月），需到期前轮换：建新密码 → 更新 `config.yaml` → 后台重新授权验证 → 删除旧密码。**不推荐**，除非有特殊限制必须用 secret。
+5. **添加 Microsoft Graph 委托权限**：应用左侧「API 权限」→ 添加权限 → Microsoft Graph → 委托的权限，添加：
+   - `Files.Read`、`Files.ReadWrite`、`Files.Read.All`、`Files.ReadWrite.All`、`offline_access`、`User.Read`、`Sites.Read.All`（与 rclone OneDrive 默认 scope 对齐，避免 rclone 刷新 token 时 scope 未授权）；
+   - 如页面提供「代表 <目录> 授予管理员同意」按钮，建议点一下（仅影响自建新租户）。
+
+#### 8.4.3 `config/config.yaml` 配置示例
+
+```yaml
+# OneDrive 设备码一键授权（公共客户端，不创建客户端密码）
+oauth_client_id: "你的应用程序(客户端)ID"
+oauth_tenant: common          # 自建应用为 Multitenant + personal 时用 common
+# oauth_client_secret: 留空或删除本行（公共客户端；填写则按机密客户端模式，secret 会过期）
+
+rclone_bin: rclone
+rclone_source: "onedrive:Photos/相册目录"   # 换成你的 OneDrive 相册目录
+rclone_config: /home/pi/.config/rclone/rclone.conf   # 相框；Windows 本机测试填本机路径
+display_mode: epd             # PC 模拟填 sim
+sync_timeout: 300
+```
+
+- `config/config.yaml` 若包含 secret 需设为权限 600；放到相框时与运行用户保持同一用户/同一路径（见 FR-1a）；
+- 未配置 `rclone_source` 时授权仍可保存成功，但后台无法自动执行同步验证。
+
+#### 8.4.4 完成授权（无需 SSH / 无需命令行）
+
+1. 设置管理员密码并启动 Web 后台：
+   ```bash
+   photoframe passwd --root /opt/photoframe          # 交互输入，至少 6 位
+   photoframe web --port 8080                        # 生产由 systemd 管理（§8.2）
+   ```
+   （PC 本机测试若 8080 被占用，可加 `--port 8081`；地址变更为 `http://127.0.0.1:8081`。）
+2. 登录 `http://ievan.local:8080` → **OneDrive 授权**；页面显示「当前模式：公共客户端（无 oauth_client_secret）」。
+3. 点击「生成授权验证码」：页面显示 8 位验证码和微软授权链接（`https://microsoft.com/devicelogin` 等）。
+4. 用手机或电脑浏览器打开链接，输入验证码，登录拥有 OneDrive 照片的微软账号并点「接受」。
+5. 后台自动轮询完成授权：换取 token → 调用 Graph `/me/drive` 取 `drive_id`/`drive_type` → 更新 `rclone.conf`（自动备份 `.bak`、权限 600；若配置不存在则新建 `[onedrive]` 段；无 secret 时移除旧 `client_secret` 字段）→ 自动执行一次同步验证 → 页面显示「设备码授权成功，同步验证通过」，并清除 `sync_auth_failed`。
+6. 若需在相框上验证首次同步：`photoframe sync --root /opt/photoframe` 或后台/日志确认。
+
+#### 8.4.5 授权有效期与维护
+
+- 公共客户端模式无客户端密码过期问题；refresh token 由 rclone 每次同步（每 4 小时）自动刷新保持活跃；
+- 仍需重新授权的场景：修改微软账号密码/强制登出、撤销应用授权、微软账号风控或策略变更；届时后台「OneDrive 授权」页会提示「授权已失效」，重新生成验证码授权即可，期间**不删除本地照片/归档**、继续轮播；
+- 机器出站需允许 HTTPS 访问 `login.microsoftonline.com`、`graph.microsoft.com` 及 rclone 所需 OneDrive 端点；
+- `sync_auth_failed` 提示按 FR-1a：失败/超时/认证失败均不执行本地清理。
+
+#### 8.4.6 排障对照
+
+| 现象 | 处理 |
+|---|---|
+| Azure 门户登录报租户 `Microsoft Services` 不存在/无权访问应用 `c44b4083-...` | 用同一账号注册免费 Azure 账户创建自己的租户，或在无痕窗口正确选择目录/账号（§8.4.2 第 1 步） |
+| Azure 注册提示「电话号码无效」 | 检查「国家/地区」与电话区号是否一致（中国 ↔ +86，香港 ↔ +852） |
+| Azure 注册提示「预览状态，在你的区域不可用」 | 点「转到当前注册门户」继续，不影响注册 |
+| 授权页提示尚未配置 `oauth_client_id` | 按 §8.4.2~8.4.3 注册应用并填写 `config/config.yaml` |
+| 授权失败 `invalid_client` / `unauthorized_client` / `AADSTS... public client` | 确认「允许公共客户端流 = 是」已保存；公共客户端模式不要填写错误/已删除的 `oauth_client_secret` |
+| 授权成功但缺少 `refresh_token` | 确认 API 权限包含 `offline_access` 且用户同意授权 |
+| 授权成功但同步验证失败（认证类） | 确认 rclone 使用同一 `client_id`/`rclone.conf`（后台会自动写入）；若 rclone 版本过旧请升级 |
+| 授权成功但同步验证失败（rclone 未安装/路径错/`rclone_source` 未配置） | token 已保存；修复 `rclone_bin`/`rclone_source`/`rclone_config` 后再次同步即可 |
+| 验证码过期/被拒绝 | 回到授权页重新「生成授权验证码」 |
 
 ---
 
@@ -578,7 +659,7 @@ WantedBy=timers.target
 | AC-10 | 断电重启后：屏幕保留原图、时间正确（RTC/NTP）、选图队列与设置不丢 |
 | AC-11 | 对任意照片执行旋转/裁剪/缩放/停用/恢复、清空转码缓存后：`archive/` 中原图哈希与内容始终不变，缓存可从归档完整重建，裁剪/旋转等设置不丢失 |
 | AC-12 | 在 OneDrive 删除一张照片后：下一次同步成功会自动清理该照片的本地原图、归档、缓存与记录，它不再参与选图；若该次同步失败/断网，本地照片与归档保持不变，待下次成功同步再清理 |
-| AC-13 | 当 `rclone.conf` 中的 token 失效时：同步失败但本地照片/归档不删除且继续轮播，后台醒目提示「OneDrive 授权已失效」并显示最后成功同步时间；通过后台「重新授权」粘贴新的 token JSON（或上传 `rclone.conf`）后自动同步成功、提示消除；页面与日志中不出现 token |
+| AC-13 | 当 `rclone.conf` 中的 token 失效时：同步失败但本地照片/归档不删除且继续轮播，后台醒目提示「OneDrive 授权已失效」并显示最后成功同步时间；通过后台「OneDrive 授权」重新授权（推荐：设备码一键授权；备用：粘贴新的 token JSON 或上传 `rclone.conf`）后自动同步成功、提示消除；设备码授权使用公共客户端（无 `oauth_client_secret`）时 `rclone.conf` 不包含 `client_secret` 字段且可正常刷新；页面与日志中不出现 token |
 
 ---
 
@@ -614,6 +695,7 @@ WantedBy=timers.target
 > v1.3 修订：补充 OneDrive 授权维护与后台重新授权（§4.4、FR-1a、FR-7、FR-9、§6、§8.1、AC-13、M2/M3）。
 > v1.4 修订：OneDrive 授权新增设备码一键授权（Device Code Flow）（§4.4、FR-1a、FR-7、§12）。
 > v1.5 修订：设备码授权支持公共客户端（`oauth_client_secret` 可选，推荐不创建客户端密码，免去 2 年密码轮换）（FR-1a、FR-7）。
+> v1.6 修订：新增 §8.4 OneDrive 应用注册与授权配置（Azure 应用注册步骤、公共客户端流、权限清单、config.yaml 示例、设备码授权操作、有效期维护、排障对照），并更新 §8.3 第 4 步与 AC-13。
 
 ---
 
