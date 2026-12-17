@@ -58,7 +58,7 @@
 | 主控 | Raspberry Pi Zero 2 W（4 核，512MB RAM） |
 | 无线 | **仅 2.4GHz Wi-Fi**，不支持 5GHz |
 | RTC | DS3231（I²C，地址 `0x68`） |
-| UPS/电量计 | INA219（I²C，地址 `0x40`），3.7V 锂电池（PH2.0） |
+| UPS/电量计 | INA219（I²C，**实测地址 `0x43`**，非通用 `0x40`；config 寄存器 `0x399F`，母线电压读数即电池电压），3.7V 锂电池（PH2.0） |
 | 供电 | USB Type-C 输入 5V；电池开关仅控制整机供电，不影响充电 |
 | 存储 | TF 卡（64GB），Zero 2W 无板载存储 |
 
@@ -84,7 +84,10 @@
 
 ### 3.3 操作系统与系统配置
 
-- **Raspberry Pi OS Lite (64-bit)**（Bookworm），烧录至 TF 卡。
+- **Raspberry Pi OS Lite (64-bit)**，烧录至 TF 卡。2026-12-16 起官方镜像已基于 **Debian 13 (trixie)**（`/etc/os-release` 为 `PRETTY_NAME="Debian GNU/Linux 13 (trixie)"`，Python 3.13），与 Bookworm 的主要差异：
+  - 系统 Python 为外部管理环境（PEP 668），`pip` 默认未安装 → 应用依赖装在 `/opt/photoframe/venv`（`python3 -m venv --system-site-packages`），复用 apt 的 `python3-pil`/`python3-numpy`；
+  - `apt` 默认源在国内很慢，部署时切换为清华镜像 `mirrors.tuna.tsinghua.edu.cn`。
+- **`i2c-dev` 必须单独加载**：`dtparam=i2c_arm=on` 只创建总线，不生成 `/dev/i2c-1` 设备节点；需 `echo i2c-dev > /etc/modules-load.d/ievan-i2c.conf` 后重启，`i2cdetect -y 1` 才能用。
 - boot 分区 `config.txt` 需包含：
 
   ```
@@ -97,7 +100,7 @@
 - 串口控制台用于兜底排障；设备名 `/dev/ttyS0`（mini UART），不是 `/dev/ttyAMA0`。
 - 通过 Raspberry Pi Imager 预配置 Wi-Fi（2.4GHz，国家 CN）、SSH、用户名密码、时区 `Asia/Shanghai`。
 - Python 3 运行环境；依赖：`Flask`、`Pillow`、`pillow-heif`、`numpy`、`spidev`、`gpiozero`/`lgpio`、`smbus2`（或等价 I²C 库）、`rclone`、`avahi-daemon`（mDNS）。
-- 屏幕驱动复用微雪官方例程 `RPi_Zero_PhotoPainter/7in3_e-Paper_E`（型号 `epd7in3e`）的 Python 实现，随项目 vendor 至 `app/epd/`。
+- 屏幕驱动复用微雪官方例程 `RPi_Zero_PhotoPainter/7in3_e-Paper_E`（型号 `epd7in3e`）的 Python 实现，随项目 vendor 至 `photoframe/epd/`（**不改动官方文件**）。官方例程 `PWR_PIN = 18`，本板为 **GPIO27**，由 `photoframe.display.EpdDisplay` 在运行时纠正引脚（关闭旧 LED、把 `PWR_PIN` 与 `GPIO_PWR_PIN` 指到 27），实测刷屏正常。
 
 #### 3.3.1 网络配置（多网络、优先级、兜底热点）
 
@@ -511,9 +514,10 @@ Description=iEvan PhotoPainter Web Admin
 After=network-online.target
 
 [Service]
-User=pi
+User=renge
 WorkingDirectory=/opt/photoframe
-ExecStart=/opt/photoframe/venv/bin/python -m photoframe.web --port 8080
+Environment=PHOTOFRAME_HOME=/opt/photoframe
+ExecStart=/opt/photoframe/venv/bin/photoframe web --port 8080
 Restart=always
 RestartSec=3
 
@@ -530,14 +534,15 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=pi
+User=renge
 WorkingDirectory=/opt/photoframe
-ExecStart=/opt/photoframe/venv/bin/python -m photoframe.cli refresh
+Environment=PHOTOFRAME_HOME=/opt/photoframe
+ExecStart=/opt/photoframe/venv/bin/photoframe refresh
 TimeoutStartSec=600
 ```
 
 ```ini
-# photoframe.timer
+# photoframe-refresh.timer
 [Unit]
 Description=iEvan PhotoPainter 4-hour Refresh Timer
 
@@ -545,10 +550,13 @@ Description=iEvan PhotoPainter 4-hour Refresh Timer
 OnCalendar=00/4:00:00
 Persistent=false
 AccuracySec=1m
+Unit=photoframe-refresh.service
 
 [Install]
 WantedBy=timers.target
 ```
+
+- 定时器文件名必须与被触发的服务同名（`photoframe-refresh.timer` → `photoframe-refresh.service`）；命名为 `photoframe.timer` 会因找不到 `photoframe.service` 而启动失败。
 
 - `OnCalendar=00/4:00:00` 即 00/04/08/12/16/20 点整；`Persistent=false` 确保关机错过的触发点不补刷。
 - 后台「立即刷新」按钮通过调用同一套 CLI 入口实现（加锁互斥）。
@@ -560,7 +568,7 @@ WantedBy=timers.target
 3. SSH 登录 → 安装依赖、部署 `/opt/photoframe`。
 4. 配置 rclone OneDrive：按 §8.4 注册 Azure 应用并在 Web 后台「OneDrive 授权」页完成设备码一键授权（或在电脑上 `rclone authorize "onedrive"` 后粘贴 token JSON / 拷贝 `rclone.conf`），并验证首次 `photoframe sync`。
 5. 手动跑 `photoframe refresh --force` 验证刷屏。
-6. 启用 `photoframe-web.service` 与 `photoframe.timer`；浏览器打开 `http://ievan.local:8080` 验收。
+6. 启用 `photoframe-web.service` 与 `photoframe-refresh.timer`；浏览器打开 `http://ievan.local:8080` 验收。
 7. （可选）安装 Tailscale 实现外网访问后台与 SSH。
 
 ### 8.4 OneDrive 应用注册与授权配置（设备码一键授权，推荐）
