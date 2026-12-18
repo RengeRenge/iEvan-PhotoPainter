@@ -726,7 +726,8 @@ ina219_address: "0x43"        # 电量计 INA219 的 I²C 地址（PhotoPainter 
 | 2026-12-17 | OneDrive 授权维护 | 相框使用独立 token、统一运行用户与 `--config`、所有 rclone 调用串行并同步前备份配置；识别认证失败后不删本地照片、后台提示并提供「重新授权」（粘贴 token JSON 或上传 `rclone.conf`，写入前校验/备份/600 权限，写入后自动同步验证）；可选提醒留待 M4 |
 | 2026-12-17 | 设备码一键授权 | Web 后台新增微软 Device Code Flow：页面生成验证码/授权链接并自动轮询，换取 token 后写入 rclone.conf（同步 client_id/client_secret/drive_id/drive_type）并自动验证同步；使用自建 Azure 应用（config.yaml 配置 oauth_*）；保留 token JSON 与 rclone.conf 上传作为备用方式 |
 | 2026-12-18 | 授权权限与租户 | 设备码 scope 去掉 `Sites.Read.All`（个人账号不支持，导致同意环节 `server_error`）；个人版 OneDrive 的 `oauth_tenant` 用 `consumers`（最小权限面） |
-| 2026-12-18 | rclone 版本 | Debian 自带 rclone 1.60.1-DEV 下载个人版 OneDrive 报 401 `Unauthenticated`；部署改用官方最新 arm64 构建（`/usr/local/bin/rclone`） |
+| 2026-12-18 | rclone 版本 | Debian 自带 rclone 1.60.1-DEV 下载个人版 OneDrive 报 401 `Unauthenticated`；部署改用官方最新 arm64 构建（v1.76.1，安装到 `/opt/photoframe/bin/rclone`，无需 sudo，`config.yaml` 的 `rclone_bin` 指向该路径） |
+| 2026-12-18 | 大图内存优化 | 26MP 手机照片（6240×4160）在 512MB 内存设备上整图解码会导致 OOM：入库扫描只读文件头取尺寸（`image_dimensions`），缩略图用 JPEG draft 按缩小尺寸解码，`load_image` 去除多余整图拷贝（EXIF 方向为 1 时不再复制）；满足 §9 刷新峰值 ≤200MB 要求 |
 | 2026-12-18 | 同步过滤 | `rclone sync` 仅同步 jpg/jpeg/png/heic/heif（`--include` 先于 `--exclude "*"`）并限制单文件 ≤50MB，防止视频/大文件撑爆 TF 卡 |
 | 2026-12-18 | 相册目录配置 | `rclone_source` 支持 Web 后台「设置 → 浏览 OneDrive 并选择目录」逐级选择（rclone lsjson），写回 `config.yaml`（保留其他键与注释，原子写入 600），也支持手动填写；相册目录改为 `onedrive:i颖` |
 | 2026-12-18 | Web 后台补齐（v1.7） | 补齐 FR-7：概览（当前图缩略图、电量 INA219/充电、运行时长、SD 剩余、操作按钮、最近展示）、照片库（缩略图网格、筛选、启用/停用、分页）、单张调整（拖拽画布 + 旋转滑块/快捷角度 + 缩放 + 六色预览 + 保存/恢复默认/仅重刷当前图）、日志页（倒序/级别筛选/行数/下载/自动刷新）、设置页（刷新间隔、静音、选图模式、自动同步、改密、默认图上传、全部恢复默认、清空缓存、相册目录）、DB 每日轻量备份（保留 7 份）；所有写操作记审计（含操作人） |
