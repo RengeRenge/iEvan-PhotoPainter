@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import IMAGE_EXTENSIONS, MAX_IMAGE_BYTES
-from .render import RenderError, clear_cache_for, load_image
+from .render import RenderError, clear_cache_for, image_dimensions
 from .storage import Database
 
 logger = logging.getLogger(__name__)
@@ -193,8 +193,7 @@ def scan_library(
             continue  # 内容未变化
 
         try:
-            with load_image(path) as image:
-                width, height = image.size
+            width, height = image_dimensions(path)
         except RenderError as exc:
             report.skipped.append(f"{rel}: {exc}")
             logger.warning("跳过无法解码的照片 %s: %s", rel, exc)

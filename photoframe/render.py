@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageCms, ImageOps
+from PIL import Image, ImageCms
 
 from .config import FRAME_HEIGHT, FRAME_WIDTH, RENDER_VERSION
 from .palette import E6_COLORS, E6_COLOR_SET, E6_NAMES, E6_NAMES_ZH
@@ -101,15 +101,61 @@ def _to_srgb_rgb(img: Image.Image) -> Image.Image:
     return img
 
 
-def load_image(path: str | Path) -> Image.Image:
-    """解码图片并应用 EXIF 方向、统一到 sRGB。只读。"""
+_EXIF_TRANSPOSE = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+
+
+def _exif_orientation(img: Image.Image) -> int:
+    try:
+        return int(img.getexif().get(0x0112, 1) or 1)
+    except Exception:
+        return 1
+
+
+def image_dimensions(path: str | Path) -> tuple[int, int]:
+    """只读文件头获取应用 EXIF 方向后的宽高（不整图解码，避免大图占内存）。"""
     path = Path(path)
     if not path.is_file():
         raise RenderError(f"照片不存在: {path}")
     try:
         with Image.open(path) as raw:
-            img = ImageOps.exif_transpose(raw)
-            img.load()
+            width, height = raw.size
+            orientation = _exif_orientation(raw)
+    except Exception as exc:
+        raise RenderError(f"无法解码图片 {path.name}: {exc}") from exc
+    if orientation in (5, 6, 7, 8):
+        width, height = height, width
+    return width, height
+
+
+def load_image(path: str | Path, *, max_width: int | None = None) -> Image.Image:
+    """解码图片并应用 EXIF 方向、统一到 sRGB。只读。
+
+    内存优化：不做多余的整图拷贝（26MP 大图单份 RGB 约 78MB，设备仅 512MB 内存）；
+    max_width 给定时（缩略图）尝试让 JPEG 解码器直接按缩小尺寸解码（draft）。
+    """
+    path = Path(path)
+    if not path.is_file():
+        raise RenderError(f"照片不存在: {path}")
+    try:
+        with Image.open(path) as raw:
+            if max_width and raw.width > max_width:
+                ratio = max_width / raw.width
+                target = (max_width, max(1, int(round(raw.height * ratio))))
+                try:
+                    raw.draft("RGB", target)
+                except Exception:
+                    pass  # 非 JPEG（如 PNG/HEIC）不支持 draft，退回整图解码
+            raw.load()
+            method = _EXIF_TRANSPOSE.get(_exif_orientation(raw))
+            img = raw.transpose(method) if method is not None else raw
     except Exception as exc:
         raise RenderError(f"无法解码图片 {path.name}: {exc}") from exc
     return _to_srgb_rgb(img)

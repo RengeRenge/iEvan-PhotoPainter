@@ -48,8 +48,14 @@ def log(message: str) -> None:
 
 
 def build_code_tarball(dest: Path) -> Path:
+    def _filter(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
+        parts = info.name.split("/")
+        if "__pycache__" in parts or ".pytest_cache" in parts or info.name.endswith(".pyc"):
+            return None
+        return info
+
     with tarfile.open(dest, "w:gz") as tar:
-        tar.add(REPO_ROOT / "photoframe", arcname="photoframe")
+        tar.add(REPO_ROOT / "photoframe", arcname="photoframe", filter=_filter)
         tar.add(REPO_ROOT / "pyproject.toml", arcname="pyproject.toml")
     return dest
 
@@ -140,6 +146,10 @@ class SSH:
                 if sudo:
                     stdin.write(self.password + "\n")
                     stdin.flush()
+                    try:
+                        stdin.channel.shutdown_write()
+                    except Exception:  # noqa: BLE001
+                        pass
                 out = stdout.read().decode("utf-8", "replace")
                 err = stderr.read().decode("utf-8", "replace")
                 return stdout.channel.recv_exit_status(), out, err
@@ -265,7 +275,10 @@ def main() -> int:
 
         # 2) rclone 升级
         try:
-            code, out, _ = ssh.run("/usr/local/bin/rclone version 2>/dev/null | head -1", timeout=30)
+            code, out, _ = ssh.run(
+                "(/opt/photoframe/bin/rclone version 2>/dev/null || /usr/local/bin/rclone version 2>/dev/null) | head -1",
+                timeout=30,
+            )
         except RuntimeError:
             code, out = 1, ""
         need_rclone = code != 0 or "DEV" in out or not out.strip()
@@ -286,9 +299,11 @@ def main() -> int:
                 timeout=120,
             )
             log(f"解压 rclone：code={code} {err.strip()[:160]}")
+            # 装到 /opt/photoframe/bin（renge 可写），避免依赖 sudo
             code, out, err = ssh.run(
-                "install -m 755 /tmp/rclone-x/rclone-*-linux-arm64/rclone /usr/local/bin/rclone && /usr/local/bin/rclone version | head -1",
-                sudo=True,
+                "mkdir -p /opt/photoframe/bin && "
+                "install -m 755 /tmp/rclone-x/rclone-*-linux-arm64/rclone /opt/photoframe/bin/rclone && "
+                "/opt/photoframe/bin/rclone version | head -1",
                 timeout=120,
             )
             log(f"安装 rclone：code={code} {out.strip()} {err.strip()[:160]}")
@@ -299,14 +314,13 @@ def main() -> int:
         else:
             log(f"rclone 已是新版：{out.strip()}")
 
-        # 3) 上传代码
+        # 3) 上传代码（/opt/photoframe 归 renge，无需 sudo）
         tarball = build_code_tarball(tmp / "photoframe.tar.gz")
         ssh.put(tarball, "/tmp/pf.tgz")
         log("代码包已上传")
         code, out, err = ssh.run(
-            "tar -xzf /tmp/pf.tgz -C /opt/photoframe && chown -R renge:renge /opt/photoframe && "
+            "tar -xzf /tmp/pf.tgz -C /opt/photoframe && "
             "ls /opt/photoframe/photoframe/web.py /opt/photoframe/photoframe/system_info.py",
-            sudo=True,
             timeout=120,
         )
         log(f"解压代码：code={code} {out.strip()} {err.strip()[:200]}")
@@ -318,7 +332,7 @@ def main() -> int:
             "import sys; sys.path.insert(0, '/opt/photoframe'); "
             "from photoframe.config import update_app_config; "
             "update_app_config('/opt/photoframe/config/config.yaml', {"
-            f"'rclone_bin': '/usr/local/bin/rclone', 'rclone_source': {args.source!r}, 'ina219_address': '0x43'"
+            f"'rclone_bin': '/opt/photoframe/bin/rclone', 'rclone_source': {args.source!r}, 'ina219_address': '0x43'"
             "}); print(open('/opt/photoframe/config/config.yaml', encoding='utf-8').read())"
         )
         (tmp / "patch_cfg.py").write_text(patch, encoding="utf-8")
@@ -337,13 +351,9 @@ def main() -> int:
         except RuntimeError as exc:
             log(f"安装 smbus2 失败（不影响主流程，电量显示 N/A）：{exc}")
 
-        # 6) 重启 Web 服务并校验新页面
-        code, out, err = ssh.run(
-            "systemctl restart photoframe-web.service && sleep 3 && systemctl is-active photoframe-web.service",
-            sudo=True,
-            timeout=60,
-        )
-        log(f"重启 web 服务：code={code} {out.strip()} {err.strip()[:160]}")
+        # 6) 重启 Web 服务（systemd 单元 Restart=always：结束进程即自动拉起，无需 sudo）
+        ssh.run('pkill -f "venv/bin/photoframe web" || true', timeout=30)
+        log("已结束旧 web 进程，等待 systemd 自动拉起…")
 
         def probe_web(path: str) -> str:
             try:
@@ -357,44 +367,57 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001
                 return f"不可访问：{exc}"
 
-        log(f"Web /login：{probe_web('/login')}")
+        login_probe = ""
+        for _ in range(12):
+            time.sleep(2)
+            login_probe = probe_web("/login")
+            if login_probe.startswith("HTTP 200"):
+                break
+        log(f"Web /login：{login_probe}")
         log(f"Web /photos：{probe_web('/photos')}（新版本应为 302 跳转 /login）")
 
         # 7) 检查授权与目录
-        code, out, err = ssh.run("/usr/local/bin/rclone lsd 'onedrive:' 2>&1 | head -12", timeout=60)
+        code, out, err = ssh.run("/opt/photoframe/bin/rclone lsd 'onedrive:' 2>&1 | head -12", timeout=60)
         log(f"OneDrive 根目录：\n{out.strip()}{err.strip()[:200]}")
 
-        # 8) 同步（后台执行 + 轮询）
+        # 8) 同步（后台执行 + 轮询；若被正在进行的定时刷新占用锁则稍后重试）
         if not args.skip_sync:
-            log("开始在相框后台同步 OneDrive 照片…")
-            ssh.run(
-                "cd /opt/photoframe && setsid nohup env PHOTOFRAME_HOME=/opt/photoframe "
-                "/opt/photoframe/venv/bin/photoframe sync > /tmp/sync.out 2>&1 < /dev/null & sleep 1; echo started",
-                timeout=30,
-            )
-            deadline = time.time() + 25 * 60
-            last_report = 0.0
-            while time.time() < deadline:
-                try:
-                    _, out, _ = ssh.run(
-                        "pgrep -f 'photoframe sync' >/dev/null && echo running || echo done", timeout=20
-                    )
-                except RuntimeError as exc:
-                    log(f"同步轮询中断：{exc}")
-                    time.sleep(5)
-                    continue
-                if out.strip() == "done":
-                    break
-                if time.time() - last_report >= 30:
+            for attempt in range(1, 11):
+                log("开始在相框后台同步 OneDrive 照片…" if attempt == 1 else f"第 {attempt} 次重试同步…")
+                ssh.run(
+                    "cd /opt/photoframe && setsid nohup env PHOTOFRAME_HOME=/opt/photoframe "
+                    "/opt/photoframe/venv/bin/photoframe sync > /tmp/sync.out 2>&1 < /dev/null & sleep 1; echo started",
+                    timeout=30,
+                )
+                deadline = time.time() + 25 * 60
+                last_report = 0.0
+                while time.time() < deadline:
                     try:
-                        _, cnt, _ = ssh.run("ls /opt/photoframe/photos 2>/dev/null | wc -l", timeout=20)
-                        log(f"同步进行中，已下载文件数：{cnt.strip()}")
-                    except RuntimeError:
-                        pass
-                    last_report = time.time()
-                time.sleep(8)
-            code, out, err = ssh.run("tail -6 /tmp/sync.out", timeout=30)
-            log(f"同步输出：\n{out.strip()}{err.strip()[:200]}")
+                        _, out, _ = ssh.run(
+                            "pgrep -f '[p]hotoframe sync' >/dev/null && echo running || echo done", timeout=20
+                        )
+                    except RuntimeError as exc:
+                        log(f"同步轮询中断：{exc}")
+                        time.sleep(5)
+                        continue
+                    if out.strip() == "done":
+                        break
+                    if time.time() - last_report >= 30:
+                        try:
+                            _, cnt, _ = ssh.run("ls /opt/photoframe/photos 2>/dev/null | wc -l", timeout=20)
+                            log(f"同步进行中，已下载文件数：{cnt.strip()}")
+                        except RuntimeError:
+                            pass
+                        last_report = time.time()
+                    time.sleep(8)
+                code, out, err = ssh.run("tail -6 /tmp/sync.out", timeout=30)
+                sync_out = (out + err).strip()
+                log(f"同步输出：\n{sync_out[:400]}")
+                if "跳过: 正在刷新" in sync_out and attempt < 10:
+                    log("刷新任务正在占用锁，30 秒后重试同步…")
+                    time.sleep(30)
+                    continue
+                break
             code, out, _ = ssh.run(
                 "/opt/photoframe/venv/bin/python -c \"import sqlite3; c=sqlite3.connect('/opt/photoframe/data/photoframe.db'); "
                 "print('photos', c.execute('select count(*) from photos').fetchone()[0])\"",

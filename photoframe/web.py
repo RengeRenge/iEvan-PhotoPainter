@@ -281,7 +281,7 @@ def make_thumbnail(archive_file: str | Path, dest: str | Path, width: int = THUM
     """从归档原图生成缩略图（JPEG）；只读原图。"""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with load_image(archive_file) as img:
+    with load_image(archive_file, max_width=width * 2) as img:
         ratio = width / max(1, img.width)
         height = max(1, int(round(img.height * ratio)))
         thumb = img.resize((width, height), Image.Resampling.LANCZOS)
