@@ -1,7 +1,8 @@
 """照片库：扫描本地 photos/、哈希去重、原图归档（archive/ 只读）、源删除清理。
 
 原则（FR-11）：归档原图只读、内容寻址；只有 OneDrive 端删除且本次同步成功
-（cleanup_missing=True）时才清理本地记录、归档与缓存。
+（cleanup_missing=True）或后台删除已确认从 OneDrive 删除成功（remove_local_photo）
+时，才清理本地记录、归档与缓存。
 """
 
 from __future__ import annotations
@@ -153,8 +154,14 @@ def scan_library(
     cleanup_missing: bool = False,
     now: datetime | None = None,
     max_bytes: int = MAX_IMAGE_BYTES,
+    only_rel: str | None = None,
 ) -> ScanReport:
-    """扫描 photos/ 并入库/归档；仅 cleanup_missing=True（同步成功）时清理源端已删除照片。"""
+    """扫描 photos/ 并入库/归档；仅 cleanup_missing=True（同步成功）时清理源端已删除照片。
+
+    only_rel 用于上传单张照片后的增量入库：只处理该相对路径，不与 cleanup_missing 同用。
+    """
+    if only_rel is not None and cleanup_missing:
+        raise ValueError("only_rel 与 cleanup_missing 不能同时使用")
     photos_dir = Path(photos_dir)
     archive_dir = Path(archive_dir)
     cache_dir_path = Path(cache_dir) if cache_dir is not None else None
@@ -162,7 +169,12 @@ def scan_library(
     timestamp = now.isoformat(timespec="seconds")
     report = ScanReport()
 
-    disk_files = _iter_photo_files(photos_dir)
+    if only_rel is not None:
+        rel = only_rel.replace("\\", "/")
+        target = photos_dir / rel
+        disk_files = [(rel, target)] if target.is_file() and not _is_ignored_rel(rel) else []
+    else:
+        disk_files = _iter_photo_files(photos_dir)
     disk_rel_set = {rel for rel, _ in disk_files}
     orphan_hashes: set[str] = set()
 
@@ -212,13 +224,9 @@ def scan_library(
                 width=width,
                 height=height,
                 enabled=1,
-                is_custom_crop=0,
-                rotation=0.0,
-                zoom=1.0,
-                center_x=0.5,
-                center_y=0.5,
                 added_at=timestamp,
             )
+            db.delete_photo_configs(existing["id"])
             report.updated_ids.append(int(existing["id"]))
             logger.info("照片内容已更新并重置默认参数: %s", rel)
         else:
@@ -251,4 +259,45 @@ def scan_library(
     if orphan_hashes:
         _cleanup_unreferenced(db, archive_dir, cache_dir_path, orphan_hashes, report)
 
+    return report
+
+
+def remove_local_photo(
+    db: Database,
+    photos_dir: str | Path,
+    archive_dir: str | Path,
+    cache_dir: str | Path | None,
+    photo: dict,
+    *,
+    thumbs_dir: str | Path | None = None,
+) -> ScanReport:
+    """OneDrive 远端删除成功后，清理本地照片文件、数据库记录及无引用的归档/缓存/缩略图。"""
+    photos_dir = Path(photos_dir)
+    archive_dir = Path(archive_dir)
+    cache_dir_path = Path(cache_dir) if cache_dir is not None else None
+    report = ScanReport()
+    photo_id = int(photo["id"])
+    rel = str(photo["rel_path"])
+    content_hash = str(photo["content_hash"])
+
+    local_path = photos_dir / rel
+    try:
+        local_path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("删除本地照片文件失败 %s: %s（将在下次同步时清理）", local_path, exc)
+
+    db.delete_photos([photo_id])
+    report.removed_ids.append(photo_id)
+
+    if db.count_photos_with_hash(content_hash) == 0:
+        _cleanup_unreferenced(db, archive_dir, cache_dir_path, {content_hash}, report)
+        if thumbs_dir is not None:
+            thumbs_path = Path(thumbs_dir)
+            if thumbs_path.is_dir():
+                for thumb in thumbs_path.glob(f"{content_hash}_*"):
+                    try:
+                        thumb.unlink()
+                    except OSError as exc:
+                        logger.warning("清理缩略图失败（%s）: %s", thumb, exc)
+    logger.info("已从本地照片库移除照片: %s (id=%d)", rel, photo_id)
     return report

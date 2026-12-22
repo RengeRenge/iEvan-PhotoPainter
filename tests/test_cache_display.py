@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from photoframe.display import SimulationDisplay, create_display
+from photoframe.display import EpdDisplay, SimulationDisplay, create_display
 from photoframe.render import (
     RenderError,
     RenderParams,
@@ -118,6 +118,42 @@ class DisplayTest(unittest.TestCase):
             with Image.open(preview) as img:
                 self.assertEqual(img.size, (1600, 960))
 
+    def test_epd_display_rotates_frame_180_to_match_physical_orientation(self):
+        class FakeEpd:
+            def __init__(self):
+                self.frame = None
+                self.displayed = False
+
+            def init(self):
+                pass
+
+            def getbuffer(self, frame):
+                self.frame = frame
+                return b"buffer"
+
+            def display(self, buf):
+                self.displayed = buf == b"buffer"
+
+            def sleep(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Image.new("RGB", (800, 480), (255, 255, 255))
+            img.putpixel((0, 0), (255, 0, 0))  # 左上角红点，旋转 180° 后应到右下角
+            bmp = Path(tmp) / "frame.bmp"
+            img.save(bmp, format="BMP")
+            display = object.__new__(EpdDisplay)
+            fake_epd = FakeEpd()
+            display._epd = fake_epd
+            display._epd7in3e = None
+            display._pwr_pin = 27
+            display.show(bmp)
+            self.assertTrue(fake_epd.displayed)
+            self.assertEqual(fake_epd.frame.size, (800, 480))
+            self.assertEqual(fake_epd.frame.getpixel((799, 479)), (255, 0, 0))
+            # 刷屏后释放引用，确保驱动对象不再被常驻进程持有
+            self.assertIsNone(display._epd)
+
     def test_simulation_display_missing_file_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             display = SimulationDisplay(Path(tmp) / "display")
@@ -127,9 +163,10 @@ class DisplayTest(unittest.TestCase):
     def test_create_display_modes(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsInstance(create_display("sim", display_dir=tmp), SimulationDisplay)
-        # 真实 EPD 驱动只在树莓派硬件上可用；PC 上初始化会因缺少 SPI/GPIO 依赖报错
-        with self.assertRaises((RuntimeError, ImportError, NotImplementedError)):
-            create_display("epd")
+        # 真实 EPD 驱动延迟到刷屏时才加载，构造阶段不占用 GPIO
+        epd_display = create_display("epd")
+        self.assertIsInstance(epd_display, EpdDisplay)
+        epd_display.close()
         with self.assertRaises(ValueError):
             create_display("unknown", display_dir=".")
 

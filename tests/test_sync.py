@@ -10,14 +10,18 @@ from types import SimpleNamespace
 from photoframe.sync import (
     build_sync_command,
     classify_rclone_error,
+    delete_photo_from_onedrive,
     install_rclone_config,
     merge_device_auth_into_config,
     merge_token_into_config,
     redact,
+    remote_file_exists,
+    remote_file_path,
     summarize_error,
     sync_onedrive,
     update_device_auth,
     update_rclone_token,
+    upload_photo_to_onedrive,
     validate_rclone_config_text,
     validate_token_json,
 )
@@ -141,6 +145,99 @@ class SyncCommandTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertEqual(result.error_type, "rclone_missing")
         self.assertIn("rclone", result.message)
+
+
+class PhotoWriteOpsTest(unittest.TestCase):
+    def test_remote_file_path_join_and_validate(self):
+        self.assertEqual(remote_file_path("onedrive:album", "a.jpg"), "onedrive:album/a.jpg")
+        self.assertEqual(remote_file_path("onedrive:album/", "sub/a.jpg"), "onedrive:album/sub/a.jpg")
+        self.assertEqual(remote_file_path("onedrive:", "a.jpg"), "onedrive:a.jpg")
+        for bad in ("../a.jpg", "/a.jpg", "a/../b.jpg", ""):
+            with self.assertRaises(ValueError):
+                remote_file_path("onedrive:album", bad)
+
+    def test_remote_file_exists_statuses(self):
+        runner, calls = make_runner(returncode=0, stdout="{}")
+        self.assertEqual(remote_file_exists("onedrive:album", "a.jpg", runner=runner), (True, None))
+        self.assertIn("lsjson", calls[0][0])
+        self.assertIn("--stat", calls[0][0])
+        runner, _ = make_runner(returncode=3, stderr="object not found")
+        self.assertEqual(remote_file_exists("onedrive:album", "a.jpg", runner=runner), (False, None))
+        runner, _ = make_runner(returncode=1, stderr="network down")
+        exists, error = remote_file_exists("onedrive:album", "a.jpg", runner=runner)
+        self.assertIsNone(exists)
+        self.assertIn("network down", error or "")
+
+    def test_upload_rejects_existing_remote_without_copyto(self):
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append(cmd)
+            if "lsjson" in cmd:
+                return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        ok, message = upload_photo_to_onedrive(
+            Path("local.jpg"), "onedrive:album", "a.jpg", config_path=Path("rclone.conf"), runner=runner
+        )
+        self.assertFalse(ok)
+        self.assertIn("已存在同名文件", message)
+        self.assertFalse(any("copyto" in cmd for cmd in calls))
+
+    def test_upload_copies_when_remote_absent(self):
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append(cmd)
+            if "lsjson" in cmd:
+                return SimpleNamespace(returncode=3, stdout="", stderr="object not found")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        ok, message = upload_photo_to_onedrive(
+            Path("local.jpg"), "onedrive:album", "sub/a.jpg", config_path=Path("rclone.conf"), runner=runner
+        )
+        self.assertTrue(ok, message)
+        copy_cmds = [cmd for cmd in calls if "copyto" in cmd]
+        self.assertEqual(len(copy_cmds), 1)
+        cmd = copy_cmds[0]
+        self.assertEqual(cmd[0:5], ["rclone", "copyto", "local.jpg", "onedrive:album/sub/a.jpg", "--config"])
+        self.assertEqual(cmd[5], "rclone.conf")
+
+    def test_upload_failure_and_missing_binary(self):
+        def fail_runner(cmd, **kwargs):
+            if "lsjson" in cmd:
+                return SimpleNamespace(returncode=4, stdout="", stderr="not found")
+            return SimpleNamespace(returncode=1, stdout="", stderr="quota exceeded")
+
+        ok, message = upload_photo_to_onedrive(
+            Path("local.jpg"), "onedrive:album", "a.jpg", runner=fail_runner
+        )
+        self.assertFalse(ok)
+        self.assertIn("quota exceeded", message)
+
+        def missing_runner(cmd, **kwargs):
+            raise FileNotFoundError("rclone")
+
+        ok, message = upload_photo_to_onedrive(
+            Path("local.jpg"), "onedrive:album", "a.jpg", runner=missing_runner
+        )
+        self.assertFalse(ok)
+        self.assertIn("找不到 rclone", message)
+
+    def test_delete_treats_not_found_as_success_and_reports_errors(self):
+        runner, calls = make_runner(returncode=0)
+        ok, message = delete_photo_from_onedrive("onedrive:album", "a.jpg", runner=runner)
+        self.assertTrue(ok, message)
+        self.assertEqual(calls[0][0][1], "deletefile")
+        self.assertEqual(calls[0][0][2], "onedrive:album/a.jpg")
+
+        runner, _ = make_runner(returncode=4, stderr="file not found")
+        self.assertEqual(delete_photo_from_onedrive("onedrive:album", "a.jpg", runner=runner), (True, ""))
+
+        runner, _ = make_runner(returncode=1, stderr="permission denied")
+        ok, message = delete_photo_from_onedrive("onedrive:album", "a.jpg", runner=runner)
+        self.assertFalse(ok)
+        self.assertIn("permission denied", message)
 
 
 class AuthConfigTest(unittest.TestCase):

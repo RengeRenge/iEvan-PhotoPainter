@@ -24,6 +24,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "quiet_start": "23:00",
     "quiet_end": "07:00",
     "selection_mode": "shuffle",
+    "placement_mode": "any",
+    "auto_refresh_paused": "0",
     "auto_sync": "1",
     "default_image": "default.bmp",
 }

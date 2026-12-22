@@ -128,6 +128,16 @@ class InputTest(unittest.TestCase):
             loaded = load_image(path)
             self.assertEqual(loaded.size, (100, 200))
 
+    def test_max_side_draft_reduces_large_jpeg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "large.jpg"
+            Image.new("RGB", (4000, 3000), (30, 120, 200)).save(path, format="JPEG", quality=80)
+            loaded = load_image(path, max_side=2000)
+            self.assertLessEqual(max(loaded.size), 2000)
+            self.assertGreaterEqual(min(loaded.size), 1200)
+            rendered = render_image(path, RenderParams(rotation=90))
+            self.assertEqual(rendered.size, (FRAME_WIDTH, FRAME_HEIGHT))
+
     def test_missing_file_raises(self):
         with self.assertRaises(RenderError):
             load_image(Path("not_exists_12345.jpg"))

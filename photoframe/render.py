@@ -68,6 +68,14 @@ class RenderParams:
         )
 
 
+RENDER_SOURCE_MAX_SIDE = 2000  # 输出仅 800×480；限制渲染源图最大边，避免 26MP 大图在 512MB 设备上 OOM
+
+
+def default_render_params(state: str | None = None) -> RenderParams:
+    """各摆放状态的默认参数：横放/不过滤为 0°，竖放为 90°（配合竖放相框逆时针旋转 90° 使画面正立）。"""
+    return RenderParams(rotation=90.0 if state == "vertical" else 0.0)
+
+
 def cache_key(content_hash: str, params: RenderParams, version: int = RENDER_VERSION) -> str:
     """缓存键 = hash(content_hash + rotation + zoom + center_x + center_y + 版本号)。"""
     p = params.normalized()
@@ -135,18 +143,30 @@ def image_dimensions(path: str | Path) -> tuple[int, int]:
     return width, height
 
 
-def load_image(path: str | Path, *, max_width: int | None = None) -> Image.Image:
+def load_image(
+    path: str | Path, *, max_width: int | None = None, max_side: int | None = None
+) -> Image.Image:
     """解码图片并应用 EXIF 方向、统一到 sRGB。只读。
 
     内存优化：不做多余的整图拷贝（26MP 大图单份 RGB 约 78MB，设备仅 512MB 内存）；
-    max_width 给定时（缩略图）尝试让 JPEG 解码器直接按缩小尺寸解码（draft）。
+    max_width 给定时（缩略图）或 max_side 给定时（渲染源图）尝试让 JPEG 解码器直接按缩小尺寸解码（draft）。
     """
     path = Path(path)
     if not path.is_file():
         raise RenderError(f"照片不存在: {path}")
     try:
         with Image.open(path) as raw:
-            if max_width and raw.width > max_width:
+            if max_side and max(raw.width, raw.height) > max_side:
+                ratio = max_side / max(raw.width, raw.height)
+                target = (
+                    max(1, int(round(raw.width * ratio))),
+                    max(1, int(round(raw.height * ratio))),
+                )
+                try:
+                    raw.draft("RGB", target)
+                except Exception:
+                    pass  # 非 JPEG（如 PNG/HEIC）不支持 draft，退回整图解码
+            elif max_width and raw.width > max_width:
                 ratio = max_width / raw.width
                 target = (max_width, max(1, int(round(raw.height * ratio))))
                 try:
@@ -318,7 +338,11 @@ def render_image(source: str | Path | Image.Image, params: RenderParams | None =
     params = (params or RenderParams())
     params.validate()
     params = params.normalized()
-    img = _to_srgb_rgb(source) if isinstance(source, Image.Image) else load_image(source)
+    img = (
+        _to_srgb_rgb(source)
+        if isinstance(source, Image.Image)
+        else load_image(source, max_side=RENDER_SOURCE_MAX_SIDE)
+    )
     cropped = crop_fill(img, params)
     return dither_to_e6(cropped)
 

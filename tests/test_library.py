@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from photoframe.library import archive_rel_path, scan_library, sha256_file
+from photoframe.library import archive_rel_path, remove_local_photo, scan_library, sha256_file
 from photoframe.storage import Database
 
 
@@ -91,6 +91,62 @@ class LibraryTest(unittest.TestCase):
         rel_paths = [p["rel_path"] for p in self.db.all_photos()]
         self.assertEqual(rel_paths, ["ok.png"])
 
+    def test_only_rel_ingests_single_file(self):
+        save_img(self.photos / "a.png", (10, 20, 30))
+        save_img(self.photos / "b.png", (40, 50, 60))
+        report = scan_library(
+            self.db, self.photos, self.archive, self.cache, now=self.now, only_rel="a.png"
+        )
+        self.assertEqual(len(report.added_ids), 1)
+        self.assertEqual([p["rel_path"] for p in self.db.all_photos()], ["a.png"])
+        with self.assertRaises(ValueError):
+            scan_library(
+                self.db, self.photos, self.archive, self.cache, cleanup_missing=True, only_rel="a.png"
+            )
+
+    def test_remove_local_photo_cleans_archive_cache_and_thumb(self):
+        save_img(self.photos / "a.png", (10, 20, 30))
+        save_img(self.photos / "b.png", (40, 50, 60))
+        self.scan()
+        thumbs = self.root / "thumbs"
+        thumbs.mkdir()
+        photos = {p["rel_path"]: p for p in self.db.all_photos()}
+        for rel, photo in photos.items():
+            (self.cache / f"{photo['content_hash']}_{photo['id']}.bmp").write_bytes(b"cache")
+            (thumbs / f"{photo['content_hash']}_240.jpg").write_bytes(b"thumb")
+
+        target = photos["a.png"]
+        report = remove_local_photo(
+            self.db, self.photos, self.archive, self.cache, target, thumbs_dir=thumbs
+        )
+        self.assertEqual(report.removed_ids, [target["id"]])
+        self.assertFalse((self.photos / "a.png").exists())
+        self.assertFalse((self.archive / target["archive_path"]).exists())
+        self.assertFalse((self.cache / f"{target['content_hash']}_{target['id']}.bmp").exists())
+        self.assertFalse((thumbs / f"{target['content_hash']}_240.jpg").exists())
+        self.assertIsNone(self.db.get_photo(target["id"]))
+        # 其他照片不受影响
+        other = photos["b.png"]
+        self.assertTrue((self.photos / "b.png").exists())
+        self.assertTrue((self.archive / other["archive_path"]).exists())
+
+    def test_remove_local_photo_keeps_shared_archive(self):
+        save_img(self.photos / "a.png", (100, 150, 200))
+        save_img(self.photos / "b.png", (100, 150, 200))
+        self.scan()
+        photos = {p["rel_path"]: p for p in self.db.all_photos()}
+        thumbs = self.root / "thumbs"
+        thumbs.mkdir()
+        shared_hash = photos["a.png"]["content_hash"]
+        (thumbs / f"{shared_hash}_240.jpg").write_bytes(b"thumb")
+
+        remove_local_photo(self.db, self.photos, self.archive, self.cache, photos["a.png"], thumbs_dir=thumbs)
+        self.assertTrue((self.archive / photos["b.png"]["archive_path"]).is_file())
+        self.assertTrue((thumbs / f"{shared_hash}_240.jpg").is_file())
+        remove_local_photo(self.db, self.photos, self.archive, self.cache, photos["b.png"], thumbs_dir=thumbs)
+        self.assertFalse((self.archive / photos["b.png"]["archive_path"]).exists())
+        self.assertFalse((thumbs / f"{shared_hash}_240.jpg").exists())
+
     def test_duplicate_content_dedups_archive(self):
         save_img(self.photos / "a.png", (100, 150, 200))
         save_img(self.photos / "b.png", (100, 150, 200))
@@ -157,15 +213,15 @@ class LibraryTest(unittest.TestCase):
         photo_id = report.added_ids[0]
         old = self.db.get_photo(photo_id)
         old_archive = self.archive / old["archive_path"]
-        self.db.update_photo(
+        self.db.set_photo_config(
             photo_id,
+            "horizontal",
             rotation=45.0,
             zoom=1.5,
             center_x=0.2,
             center_y=0.8,
-            is_custom_crop=1,
-            enabled=0,
         )
+        self.db.update_photo(photo_id, enabled=0)
         old_cache = self.cache / f"{old['content_hash']}_abc.bmp"
         old_cache.write_bytes(b"cache")
 
@@ -175,10 +231,7 @@ class LibraryTest(unittest.TestCase):
         updated = self.db.get_photo(photo_id)
         self.assertNotEqual(updated["content_hash"], old["content_hash"])
         self.assertEqual((updated["width"], updated["height"]), (140, 90))
-        self.assertEqual(updated["rotation"], 0.0)
-        self.assertEqual(updated["zoom"], 1.0)
-        self.assertEqual((updated["center_x"], updated["center_y"]), (0.5, 0.5))
-        self.assertEqual(updated["is_custom_crop"], 0)
+        self.assertEqual(self.db.get_photo_configs(photo_id), {})
         self.assertEqual(updated["enabled"], 1)
         self.assertFalse(old_archive.exists())
         self.assertFalse(old_cache.exists())

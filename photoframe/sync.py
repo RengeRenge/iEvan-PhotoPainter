@@ -180,6 +180,166 @@ def sync_onedrive(
     return SyncResult(ok=False, returncode=returncode, duration=duration, error_type=error_type, message=message)
 
 
+# ---- 照片上传 / 删除（写回 OneDrive）----
+
+
+def normalize_rel_path(rel_path: str) -> str:
+    """校验并规范化相册内相对路径（不允许绝对路径与 .. 穿越）。"""
+    rel = (rel_path or "").strip().replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    if not rel or rel.startswith("/"):
+        raise ValueError(f"非法相册相对路径: {rel_path!r}")
+    if any(part in ("", ".", "..") for part in rel.split("/")):
+        raise ValueError(f"非法相册相对路径: {rel_path!r}")
+    return rel
+
+
+def remote_file_path(source: str, rel_path: str) -> str:
+    """拼出 OneDrive 远端文件路径，如 onedrive:相册/a.jpg。"""
+    source = (source or "").strip().rstrip("/")
+    if not source:
+        raise ValueError("未配置 rclone_source")
+    rel = normalize_rel_path(rel_path)
+    if source.endswith(":"):
+        return f"{source}{rel}"
+    return f"{source}/{rel}"
+
+
+def _with_config(cmd: list[str], config_path: str | Path | None) -> list[str]:
+    if config_path is not None:
+        cmd += ["--config", str(config_path)]
+    return cmd
+
+
+def _run_rclone_simple(
+    cmd: list[str],
+    *,
+    timeout: int,
+    runner: Callable[..., Any] | None = None,
+) -> tuple[int | None, str, str, str | None]:
+    """执行单次 rclone 写操作，返回 (returncode, stdout, stderr, 启动/超时错误)。"""
+    run = runner or subprocess.run
+    try:
+        proc = run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except FileNotFoundError:
+        return None, "", "", f"找不到 rclone 可执行文件: {cmd[0]}"
+    except subprocess.TimeoutExpired:
+        return None, "", "", f"rclone 操作超时（超过 {timeout} 秒）"
+    except OSError as exc:
+        return None, "", "", redact(str(exc))
+    return (
+        getattr(proc, "returncode", None),
+        getattr(proc, "stdout", "") or "",
+        getattr(proc, "stderr", "") or "",
+        None,
+    )
+
+
+def _is_not_found(stderr: str, returncode: int | None) -> bool:
+    if returncode in (3, 4):  # rclone: directory/file not found
+        return True
+    text = (stderr or "").lower()
+    return any(
+        marker in text
+        for marker in ("not found", "no such file", "doesn't exist", "does not exist", "object not found")
+    )
+
+
+def remote_file_exists(
+    source: str,
+    rel_path: str,
+    *,
+    rclone_bin: str = "rclone",
+    config_path: str | Path | None = None,
+    timeout: int = 60,
+    runner: Callable[..., Any] | None = None,
+) -> tuple[bool | None, str | None]:
+    """检查 OneDrive 远端文件是否存在；返回 (存在, 错误信息)。错误时存在为 None。"""
+    try:
+        remote = remote_file_path(source, rel_path)
+    except ValueError as exc:
+        return None, str(exc)
+    cmd = _with_config([rclone_bin, "lsjson", "--stat", remote], config_path)
+    rc, stdout, stderr, err = _run_rclone_simple(cmd, timeout=timeout, runner=runner)
+    if err:
+        return None, err
+    if rc == 0:
+        return True, None
+    if _is_not_found(stderr, rc):
+        return False, None
+    message = summarize_error(stderr) or summarize_error(stdout) or f"rclone 退出码 {rc}"
+    return None, message
+
+
+def upload_photo_to_onedrive(
+    local_path: str | Path,
+    source: str,
+    rel_path: str,
+    *,
+    rclone_bin: str = "rclone",
+    config_path: str | Path | None = None,
+    timeout: int = 300,
+    runner: Callable[..., Any] | None = None,
+) -> tuple[bool, str]:
+    """上传单张照片到 OneDrive；同名文件默认拒绝覆盖。返回 (成功, 错误信息)。"""
+    try:
+        remote = remote_file_path(source, rel_path)
+    except ValueError as exc:
+        return False, str(exc)
+    exists, error = remote_file_exists(
+        source,
+        rel_path,
+        rclone_bin=rclone_bin,
+        config_path=config_path,
+        timeout=min(int(timeout), 60),
+        runner=runner,
+    )
+    if error:
+        return False, f"检查 OneDrive 同名文件失败：{error}"
+    if exists:
+        return False, f"OneDrive 相册中已存在同名文件：{normalize_rel_path(rel_path)}"
+    cmd = _with_config([rclone_bin, "copyto", str(local_path), remote], config_path)
+    rc, stdout, stderr, err = _run_rclone_simple(cmd, timeout=timeout, runner=runner)
+    if err:
+        return False, err
+    if rc == 0:
+        return True, ""
+    message = summarize_error(stderr) or summarize_error(stdout) or f"rclone 退出码 {rc}"
+    return False, message
+
+
+def delete_photo_from_onedrive(
+    source: str,
+    rel_path: str,
+    *,
+    rclone_bin: str = "rclone",
+    config_path: str | Path | None = None,
+    timeout: int = 300,
+    runner: Callable[..., Any] | None = None,
+) -> tuple[bool, str]:
+    """从 OneDrive 删除单个文件；远端已不存在视为成功。返回 (成功, 错误信息)。"""
+    try:
+        remote = remote_file_path(source, rel_path)
+    except ValueError as exc:
+        return False, str(exc)
+    cmd = _with_config([rclone_bin, "deletefile", remote], config_path)
+    rc, stdout, stderr, err = _run_rclone_simple(cmd, timeout=timeout, runner=runner)
+    if err:
+        return False, err
+    if rc == 0 or _is_not_found(stderr, rc):
+        return True, ""
+    message = summarize_error(stderr) or summarize_error(stdout) or f"rclone 退出码 {rc}"
+    return False, message
+
+
 # ---- OneDrive 授权维护 ----
 
 REQUIRED_TOKEN_KEYS: tuple[str, ...] = ("access_token", "refresh_token", "expiry")

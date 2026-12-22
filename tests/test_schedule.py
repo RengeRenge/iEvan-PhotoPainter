@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, time
 
-from photoframe.schedule import is_quiet, next_refresh_at, parse_hhmm
+from photoframe.schedule import is_quiet, next_refresh_at, parse_hhmm, previous_refresh_at
 
 
 class ScheduleTest(unittest.TestCase):
@@ -60,6 +60,22 @@ class ScheduleTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             next_refresh_at(datetime(2026, 12, 17, 6, 30), interval_hours=0)
+
+    def test_previous_refresh_at_grid_and_quiet(self):
+        self.assertEqual(
+            previous_refresh_at(datetime(2026, 12, 17, 15, 59, 59)), datetime(2026, 12, 17, 12, 0)
+        )
+        self.assertEqual(
+            previous_refresh_at(datetime(2026, 12, 17, 16, 0)), datetime(2026, 12, 17, 16, 0)
+        )
+        # 07:30 往前：当天 04:00 静音 → 前一天 20:00
+        self.assertEqual(
+            previous_refresh_at(datetime(2026, 12, 18, 7, 30)), datetime(2026, 12, 17, 20, 0)
+        )
+        self.assertEqual(
+            previous_refresh_at(datetime(2026, 12, 18, 7, 30), interval_hours=1),
+            datetime(2026, 12, 18, 7, 0),
+        )
 
 
 if __name__ == "__main__":

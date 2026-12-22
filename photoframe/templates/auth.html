@@ -38,7 +38,7 @@
   {% if last_sync_error %}
     <p class="error-text">错误信息：{{ last_sync_error }}</p>
   {% endif %}
-  <p class="muted">授权失效期间不会删除任何本地照片或归档，相框会继续用本地照片轮播；重新授权并同步成功后提示会自动消除。</p>
+  <p class="muted">授权失效期间相框会继续轮播已有照片；重新授权并同步成功后提示会自动消除。</p>
 </section>
 
 {% if pending_device %}
