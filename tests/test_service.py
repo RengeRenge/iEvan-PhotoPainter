@@ -2,7 +2,7 @@ import random
 import shutil
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,8 +11,14 @@ from PIL import Image
 from photoframe.config import Paths
 from photoframe.library import scan_library
 from photoframe.lock import FileLock
-from photoframe.render import validate_bmp
-from photoframe.service import next_refresh_time, run_refresh, run_sync
+from photoframe.render import RenderParams, cache_file_path, validate_bmp
+from photoframe.service import (
+    next_refresh_time,
+    preview_next_photo,
+    run_redisplay,
+    run_refresh,
+    run_sync,
+)
 from photoframe.storage import Database
 from photoframe.sync import default_rclone_config_path  # noqa: F401  (确保模块可导入)
 
@@ -22,18 +28,41 @@ def save_img(path: Path, color, size=(200, 120)):
     Image.new("RGB", size, color).save(path, format="PNG")
 
 
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".heic", ".heif"}
+
+
 def mirror_runner(src_dir: Path, returncode: int = 0, stderr: str = ""):
-    """模拟 rclone sync：把 src_dir 镜像到命令中的目标目录。"""
+    """模拟 rclone sync/copyto：sync 镜像图片，copyto 在本地与远端目录之间复制文件。"""
+    src_root = Path(src_dir)
 
     def runner(cmd, **kwargs):
+        if len(cmd) > 1 and cmd[1] == "copyto":
+            src, dst = str(cmd[2]), str(cmd[3])
+            if src.startswith("onedrive:"):
+                remote_file = src_root / src.rsplit("/", 1)[-1]
+                if returncode != 0 or not remote_file.is_file():
+                    return SimpleNamespace(
+                        returncode=returncode if returncode else 1,
+                        stdout="",
+                        stderr=stderr or "object not found",
+                    )
+                Path(dst).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(remote_file, dst)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            remote_file = src_root / dst.rsplit("/", 1)[-1]
+            if returncode != 0:
+                return SimpleNamespace(returncode=returncode, stdout="", stderr=stderr)
+            remote_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, remote_file)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         dest = Path(cmd[3])
         dest.mkdir(parents=True, exist_ok=True)
         if returncode == 0:
             for existing in dest.iterdir():
                 if existing.is_file():
                     existing.unlink()
-            for item in Path(src_dir).iterdir():
-                if item.is_file():
+            for item in src_root.iterdir():
+                if item.is_file() and item.suffix.lower() in IMAGE_SUFFIXES:
                     shutil.copy2(item, dest / item.name)
         return SimpleNamespace(returncode=returncode, stdout="", stderr=stderr)
 
@@ -101,6 +130,172 @@ class ServiceTest(unittest.TestCase):
         third = self.refresh(now=datetime(2026, 12, 17, 16, 0, 0))
         self.assertEqual(third.status, "ok")
         self.assertEqual(third.photo_id, result.photo_id)
+
+    def test_auto_refresh_paused_skips_schedule_but_not_manual(self):
+        save_img(self.paths.photos_dir / "a.png", (220, 40, 40))
+        with Database(self.paths.db_path) as db:
+            db.set_setting("auto_refresh_paused", "1")
+        skipped = self.refresh(force=False, trigger="schedule")
+        self.assertEqual(skipped.status, "skipped")
+        self.assertIn("暂停", skipped.message)
+        manual = self.refresh(force=True, trigger="manual_refresh")
+        self.assertEqual(manual.status, "ok")
+
+    def test_placement_mode_filters_candidates(self):
+        save_img(self.paths.photos_dir / "h.png", (220, 40, 40))
+        save_img(self.paths.photos_dir / "v.png", (40, 80, 220))
+        save_img(self.paths.photos_dir / "both.png", (200, 200, 40))
+        save_img(self.paths.photos_dir / "u.png", (120, 40, 200))
+        first = self.refresh()
+        self.assertEqual(first.status, "ok")
+        with Database(self.paths.db_path) as db:
+            photos = {p["rel_path"]: p for p in db.all_photos()}
+            h_id = photos["h.png"]["id"]
+            v_id = photos["v.png"]["id"]
+            both_id = photos["both.png"]["id"]
+            u_id = photos["u.png"]["id"]
+            db.set_photo_config(h_id, "horizontal", rotation=90)
+            db.set_photo_config(v_id, "vertical", rotation=270)
+            db.set_photo_config(both_id, "horizontal", rotation=90)
+            db.set_photo_config(both_id, "vertical", rotation=270)
+            db.set_setting("placement_mode", "vertical")
+            self.assertEqual(db.enabled_photo_ids("vertical"), sorted([v_id, both_id]))
+            self.assertEqual(db.enabled_photo_ids("horizontal"), sorted([h_id, both_id]))
+            self.assertEqual(db.enabled_photo_ids("any"), sorted([h_id, v_id, both_id, u_id]))
+
+        # 竖放模式：只轮播已配置竖放的照片（横放专用、未配置的照片都被排除）
+        allowed = {v_id, both_id}
+        for index in range(5):
+            result = self.refresh(now=datetime(2026, 12, 18, 8, 0, 0) + timedelta(hours=index * 4))
+            self.assertEqual(result.status, "ok")
+            self.assertIn(result.photo_id, allowed)
+
+    def test_placement_mode_uses_matching_config_params(self):
+        save_img(self.paths.photos_dir / "a.png", (220, 40, 40))
+        first = self.refresh()
+        self.assertEqual(first.status, "ok")
+        with Database(self.paths.db_path) as db:
+            photo = db.all_photos()[0]
+            photo_id = photo["id"]
+            db.set_photo_config(photo_id, "horizontal", rotation=90, zoom=1.5)
+            db.set_photo_config(photo_id, "vertical", rotation=270, zoom=2.0)
+            content_hash = photo["content_hash"]
+
+        expected = {
+            "horizontal": RenderParams(rotation=90, zoom=1.5, center_x=0.5, center_y=0.5),
+            "vertical": RenderParams(rotation=270, zoom=2.0, center_x=0.5, center_y=0.5),
+            # 不过滤模式：横放/竖放都有配置时优先横放
+            "any": RenderParams(rotation=90, zoom=1.5, center_x=0.5, center_y=0.5),
+        }
+        for index, (mode, params) in enumerate(expected.items()):
+            with Database(self.paths.db_path) as db:
+                db.set_setting("placement_mode", mode)
+                db.set_state("current_photo_id", None)
+            result = self.refresh(now=datetime(2026, 12, 18, 8 + index * 4, 0, 0))
+            self.assertEqual(result.status, "ok")
+            self.assertEqual(result.photo_id, photo_id)
+            self.assertEqual(
+                result.bmp_path,
+                cache_file_path(self.paths.cache_dir, content_hash, params),
+            )
+
+        # 不过滤模式：只剩竖放配置时按竖放参数展示；完全无配置时用默认参数
+        with Database(self.paths.db_path) as db:
+            db.delete_photo_config(photo_id, "horizontal")
+            db.set_setting("placement_mode", "any")
+        result = self.refresh(now=datetime(2026, 12, 18, 20, 0, 0))
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(
+            result.bmp_path,
+            cache_file_path(self.paths.cache_dir, content_hash, expected["vertical"]),
+        )
+        with Database(self.paths.db_path) as db:
+            db.delete_photo_config(photo_id, "vertical")
+        result = self.refresh(now=datetime(2026, 12, 19, 8, 0, 0))
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(
+            result.bmp_path,
+            cache_file_path(self.paths.cache_dir, content_hash, RenderParams()),
+        )
+
+    def test_preview_next_photo_and_forced_refresh(self):
+        save_img(self.paths.photos_dir / "h.png", (220, 40, 40))
+        save_img(self.paths.photos_dir / "v.png", (40, 80, 220))
+        first = self.refresh()
+        self.assertEqual(first.status, "ok")
+        with Database(self.paths.db_path) as db:
+            photos = {p["rel_path"]: p for p in db.all_photos()}
+            h_id, v_id = photos["h.png"]["id"], photos["v.png"]["id"]
+            db.set_photo_config(h_id, "horizontal", rotation=90)
+            db.set_photo_config(v_id, "vertical", rotation=270)
+            db.set_setting("placement_mode", "vertical")
+            selected = preview_next_photo(db, "vertical")
+            self.assertEqual(selected, v_id)
+            db.set_state("current_photo_id", selected)
+            bag_before = db.get_state("bag")
+            last_before = db.get_state("last_shown_photo_id")
+            shown_before = db.get_photo(v_id)["shown_count"]
+        # 后台刷新按预选照片展示，不再重新选图/推进队列
+        result = self.refresh(
+            now=datetime(2026, 12, 18, 8, 0, 0),
+            rng=random.Random(99),
+            forced_photo_id=selected,
+        )
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.photo_id, v_id)
+        with Database(self.paths.db_path) as db:
+            self.assertEqual(int(db.get_state("current_photo_id")), v_id)
+            self.assertEqual(db.get_state("bag"), bag_before)
+            self.assertEqual(db.get_state("last_shown_photo_id"), last_before)
+            self.assertEqual(db.get_photo(v_id)["shown_count"], shown_before + 1)
+
+    def test_superseded_refresh_does_not_overwrite_current_photo(self):
+        save_img(self.paths.photos_dir / "a.png", (220, 40, 40))
+        save_img(self.paths.photos_dir / "b.png", (40, 80, 220))
+        first = self.refresh()
+        self.assertEqual(first.status, "ok")
+        with Database(self.paths.db_path) as db:
+            photos = {p["rel_path"]: p for p in db.all_photos()}
+            a_id, b_id = photos["a.png"]["id"], photos["b.png"]["id"]
+            db.set_state("current_photo_id", a_id)
+        # 刷屏前已被新请求取代：直接跳过，不改状态
+        skipped = self.refresh(
+            now=datetime(2026, 12, 18, 8, 0, 0),
+            forced_photo_id=b_id,
+            is_superseded=lambda: True,
+        )
+        self.assertEqual(skipped.status, "skipped")
+        with Database(self.paths.db_path) as db:
+            self.assertEqual(int(db.get_state("current_photo_id")), a_id)
+        # 刷屏完成后才被取代：不覆盖 current_photo_id / 展示计数，但记录实际刷屏照片
+        calls = {"n": 0}
+
+        def superseded_after_display() -> bool:
+            calls["n"] += 1
+            return calls["n"] >= 3
+
+        superseded = self.refresh(
+            now=datetime(2026, 12, 18, 12, 0, 0),
+            forced_photo_id=b_id,
+            is_superseded=superseded_after_display,
+        )
+        self.assertEqual(superseded.status, "superseded")
+        with Database(self.paths.db_path) as db:
+            self.assertEqual(int(db.get_state("current_photo_id")), a_id)
+            self.assertEqual(int(db.get_state("displayed_photo_id")), b_id)
+            latest = db.list_history(5)[0]
+            self.assertEqual(latest["result"], "superseded")
+            self.assertEqual(int(latest["photo_id"]), b_id)
+        # 重刷任务同样可被取消
+        redisplay_skipped = run_redisplay(
+            self.paths,
+            photo_id=b_id,
+            display_mode="sim",
+            is_superseded=lambda: True,
+        )
+        self.assertEqual(redisplay_skipped.status, "skipped")
+        with Database(self.paths.db_path) as db:
+            self.assertEqual(int(db.get_state("current_photo_id")), a_id)
 
     def test_quiet_hours_skips_without_side_effects(self):
         save_img(self.paths.photos_dir / "a.png", (40, 200, 90))
@@ -303,6 +498,18 @@ class ServiceTest(unittest.TestCase):
                 next_refresh_time(db, datetime(2026, 12, 17, 21, 0)),
                 datetime(2026, 12, 18, 6, 0),
             )
+
+    def test_schedule_refresh_skips_before_interval_due(self):
+        save_img(self.paths.photos_dir / "a.png", (220, 40, 40))
+        manual = self.refresh(force=True, trigger="manual_refresh", now=datetime(2026, 12, 17, 8, 30, 0))
+        self.assertEqual(manual.status, "ok")
+        # 默认 4 小时：08:45 最近触发点是 08:00，08:30 已手动刷过 → 未到期
+        early = self.refresh(force=False, trigger="schedule", now=datetime(2026, 12, 17, 8, 45, 0))
+        self.assertEqual(early.status, "skipped")
+        self.assertIn("未到刷新间隔", early.message)
+        # 12:00 到达下一个触发点 → 执行
+        due = self.refresh(force=False, trigger="schedule", now=datetime(2026, 12, 17, 12, 0, 0))
+        self.assertEqual(due.status, "ok")
 
 
 if __name__ == "__main__":

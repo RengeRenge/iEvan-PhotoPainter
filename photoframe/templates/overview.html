@@ -1,7 +1,94 @@
 {% extends "base.html" %}
 {% block title %}概览 - iEvan PhotoPainter{% endblock %}
 {% block content %}
-<h1>概览</h1>
+<style>
+  .overview-display { margin: 0 auto 18px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  .overview-frame { --frame-w: min(440px, calc(100vw - 80px)); margin-bottom: 0; }
+  .overview-frame .frame-mat img { aspect-ratio: 800 / 480; object-fit: cover; }
+  .mode-switch-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .mode-switch-label { font-size: 11px; letter-spacing: 1.5px; color: var(--muted); font-weight: 600; }
+  .mode-switch {
+    position: relative;
+    display: inline-grid;
+    grid-template-columns: repeat(3, 1fr);
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(31, 35, 40, 0.08);
+    box-shadow: 0 8px 24px rgba(31, 35, 40, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    --idx: 0;
+  }
+  .mode-switch[data-mode="any"] { --idx: 0; }
+  .mode-switch[data-mode="horizontal"] { --idx: 1; }
+  .mode-switch[data-mode="vertical"] { --idx: 2; }
+  .mode-switch-thumb {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    width: calc((100% - 8px) / 3);
+    height: calc(100% - 8px);
+    border-radius: 999px;
+    background: linear-gradient(135deg, #2da44e, #1a7f37);
+    box-shadow: 0 4px 12px rgba(31, 136, 61, 0.35);
+    transform: translateX(calc(var(--idx) * 100%));
+    transition: transform 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
+    pointer-events: none;
+  }
+  .mode-btn {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 88px;
+    padding: 8px 14px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: color 0.25s ease, background 0.2s ease;
+  }
+  .mode-btn svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .mode-btn:hover { color: var(--text); background: rgba(31, 35, 40, 0.04); }
+  .mode-btn.active { color: #fff; }
+  .mode-btn.active:hover { background: transparent; }
+  .mode-btn.active svg { transform: scale(1.12); }
+  .mode-switch.switching { animation: modeSwitchPulse 0.5s ease; }
+  @keyframes modeSwitchPulse {
+    0% { box-shadow: 0 8px 24px rgba(31, 35, 40, 0.12), 0 0 0 0 rgba(45, 164, 78, 0.35); }
+    100% { box-shadow: 0 8px 24px rgba(31, 35, 40, 0.12), 0 0 0 12px rgba(45, 164, 78, 0); }
+  }
+  @media (max-width: 480px) {
+    .mode-btn { min-width: 0; padding: 8px 10px; font-size: 13px; }
+  }
+  .frame-slide-viewport {
+    position: relative;
+    overflow: hidden;
+    border-radius: 2px;
+    background: #000;
+    aspect-ratio: 800 / 480;
+  }
+  .frame-slide-viewport img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    will-change: transform;
+  }
+</style>
 
 {% if auth_failed %}
 <div class="flash flash-error">
@@ -9,52 +96,83 @@
 </div>
 {% endif %}
 
+<div class="overview-display" id="overview-display">
+  <div id="current-photo-preview" data-photo-id="{{ current_photo.id if current_photo else '' }}" {% if not current_photo %}hidden{% endif %}>
+    <div class="frame-stage overview-frame" id="overview-frame-stage">
+      <div class="frame-wrap{% if placement_mode == 'vertical' %} vertical{% endif %}" id="overview-frame-wrap">
+        <div class="frame-rotor">
+          <div class="frame-shell">
+            <div class="frame-mat">
+              <div class="frame-slide-viewport" id="overview-slide-viewport">
+                <img id="overview-frame-img" src="{{ url_for('photo_display_preview', photo_id=current_photo.id, v=display_preview_version) if current_photo else '' }}" alt="当前照片">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="muted" id="current-photo-empty" {% if current_photo %}hidden{% endif %}>{% if current_photo_id and not current_photo %}照片 id={{ current_photo_id }}（记录不存在）{% else %}—（默认图或尚未刷新）{% endif %}</p>
+  <form id="placement-mode-form" method="post" action="{{ url_for('action_placement_mode') }}" hidden>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="placement_mode" id="placement-mode-input" value="{{ placement_mode }}">
+  </form>
+  <div class="mode-switch-wrap">
+    <div class="mode-switch-label">摆放模式</div>
+    <div class="mode-switch" id="mode-switch" data-mode="{{ placement_mode }}" role="group" aria-label="摆放模式">
+      <span class="mode-switch-thumb" aria-hidden="true"></span>
+      <button type="button" class="mode-btn{{ ' active' if placement_mode == 'any' else '' }}" data-mode="any" aria-pressed="{{ 'true' if placement_mode == 'any' else 'false' }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h11a3 3 0 1 0-3-3"/><path d="M4 12h16"/><path d="M20 17H9a3 3 0 1 0 3 3"/></svg>
+        <span>不过滤</span>
+      </button>
+      <button type="button" class="mode-btn{{ ' active' if placement_mode == 'horizontal' else '' }}" data-mode="horizontal" aria-pressed="{{ 'true' if placement_mode == 'horizontal' else 'false' }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="2"/></svg>
+        <span>横放</span>
+      </button>
+      <button type="button" class="mode-btn{{ ' active' if placement_mode == 'vertical' else '' }}" data-mode="vertical" aria-pressed="{{ 'true' if placement_mode == 'vertical' else 'false' }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2"/></svg>
+        <span>竖放</span>
+      </button>
+    </div>
+  </div>
+</div>
+
 <section class="card">
   <h2>常用操作</h2>
   <div class="actions">
-    <form method="post" action="{{ url_for('action_refresh') }}">
+    <form id="action-next-form" method="post" action="{{ url_for('action_next') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit" class="primary">立即刷新</button>
+      <button type="submit" class="primary" id="action-next-btn">换一张</button>
     </form>
-    <form method="post" action="{{ url_for('action_next') }}">
+    <form method="post" action="{{ url_for('action_sync') }}" data-sync-form>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit" class="secondary">换下一张</button>
+      <button type="submit" class="secondary">同步 OneDrive</button>
     </form>
-    <form method="post" action="{{ url_for('action_sync') }}">
+    <form method="post" action="{{ url_for('action_toggle_pause') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit" class="secondary">立即同步 OneDrive</button>
-    </form>
-    <form method="post" action="{{ url_for('action_reconvert') }}">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit" class="secondary">重新转码</button>
+      <button type="submit" class="secondary">{{ '恢复轮播' if auto_refresh_paused else '暂停轮播' }}</button>
     </form>
   </div>
-  <p class="muted">「立即刷新」= 同步 → 选下一张 → 转码 → 刷屏；「换下一张」不等同步直接选下一张；「重新转码」清当前图缓存并重建后重刷。后台执行，完成后刷新本页查看结果。</p>
 </section>
 
 <div class="grid">
   <section class="card">
     <h2>当前显示</h2>
-    {% if current_photo %}
-      <img class="thumb-current" src="{{ url_for('photo_thumb', photo_id=current_photo.id) }}" alt="当前照片缩略图">
-      <dl class="kv">
-        <dt>文件</dt>
-        <dd><a href="{{ url_for('photo_detail', photo_id=current_photo.id) }}">{{ current_photo.rel_path }}</a></dd>
-        <dt>已显示</dt>
-        <dd>{{ current_photo.shown_count }} 次（上次 {{ current_photo.last_shown_at or '—' }}）</dd>
-        <dt>尺寸</dt>
-        <dd>{{ current_photo.width }}×{{ current_photo.height }}（{{ current_photo.format }}）</dd>
-      </dl>
-    {% elif current_photo_id %}
-      <p>照片 id={{ current_photo_id }}（记录不存在）</p>
-    {% else %}
-      <p class="muted">—（默认图或尚未刷新）</p>
-    {% endif %}
+    <dl class="kv" id="current-photo-info" {% if not current_photo %}hidden{% endif %}>
+      <dt>文件</dt>
+      <dd><a id="current-photo-link" href="{{ url_for('photo_detail', photo_id=current_photo.id) if current_photo else '#' }}">{{ current_photo.rel_path if current_photo else '—' }}</a></dd>
+      <dt>已显示</dt>
+      <dd id="current-photo-shown">{{ (current_photo.shown_count ~ ' 次（上次 ' ~ (current_photo.last_shown_at or '—') ~ '）') if current_photo else '—' }}</dd>
+      <dt>尺寸</dt>
+      <dd id="current-photo-size">{{ (current_photo.width ~ '×' ~ current_photo.height ~ '（' ~ current_photo.format ~ '）') if current_photo else '—' }}</dd>
+    </dl>
     <dl class="kv">
       <dt>照片总数</dt>
       <dd>{{ photo_count }} 张（启用 {{ enabled_count }} 张）</dd>
+      <dt>摆放模式</dt>
+      <dd id="placement-mode-text">{% if placement_mode == 'horizontal' %}横放{% elif placement_mode == 'vertical' %}竖放{% else %}不过滤{% endif %}</dd>
       <dt>下次刷新</dt>
-      <dd>{{ next_refresh or '—' }}</dd>
+      <dd>{% if auto_refresh_paused %}已暂停{% else %}{{ next_refresh or '—' }}{% endif %}</dd>
       <dt>上次刷新</dt>
       <dd>{{ last_refresh_at or '—' }}</dd>
     </dl>
@@ -134,5 +252,242 @@
     {% endif %}
   </section>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var form = document.getElementById('placement-mode-form');
+  var modeSwitch = document.getElementById('mode-switch');
+  var modeInput = document.getElementById('placement-mode-input');
+  if (!form || !modeSwitch || !modeInput) { return; }
+  var modeButtons = Array.prototype.slice.call(modeSwitch.querySelectorAll('.mode-btn'));
+  var frameWrap = document.getElementById('overview-frame-wrap');
+  var previewBox = document.getElementById('current-photo-preview');
+  var img = document.getElementById('overview-frame-img');
+  var emptyBox = document.getElementById('current-photo-empty');
+  var infoBox = document.getElementById('current-photo-info');
+  var link = document.getElementById('current-photo-link');
+  var shown = document.getElementById('current-photo-shown');
+  var size = document.getElementById('current-photo-size');
+  var modeText = document.getElementById('placement-mode-text');
+  var modeLabels = { any: '不过滤', horizontal: '横放', vertical: '竖放' };
+  var confirmedMode = modeSwitch.getAttribute('data-mode') || 'any';
+  var requestSeq = 0;
+
+  function applyRotation(mode) {
+    if (!frameWrap) { return; }
+    frameWrap.classList.toggle('vertical', mode === 'vertical');
+  }
+
+  function applyModeUI(mode) {
+    modeSwitch.setAttribute('data-mode', mode);
+    modeButtons.forEach(function (btn) {
+      var active = btn.getAttribute('data-mode') === mode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function pulseSwitch() {
+    modeSwitch.classList.remove('switching');
+    void modeSwitch.offsetWidth;
+    modeSwitch.classList.add('switching');
+  }
+
+  function updateCurrentPhoto(photo, skipImage) {
+    if (!photo) {
+      if (previewBox) {
+        previewBox.hidden = true;
+        previewBox.setAttribute('data-photo-id', '');
+      }
+      if (emptyBox) {
+        emptyBox.hidden = false;
+        emptyBox.textContent = '—（默认图或尚未刷新）';
+      }
+      if (infoBox) { infoBox.hidden = true; }
+      return false;
+    }
+    var changed = !!previewBox && previewBox.getAttribute('data-photo-id') !== String(photo.id);
+    var nextSrc = photo.display_preview_url;
+    if (img && !skipImage && (changed || img.getAttribute('src') !== nextSrc)) {
+      img.src = nextSrc;
+    }
+    if (previewBox) {
+      previewBox.hidden = false;
+      previewBox.setAttribute('data-photo-id', String(photo.id));
+    }
+    if (emptyBox) { emptyBox.hidden = true; }
+    if (infoBox) { infoBox.hidden = false; }
+    if (link) {
+      link.href = photo.detail_url;
+      link.textContent = photo.rel_path;
+    }
+    if (shown) {
+      shown.textContent = photo.shown_count + ' 次（上次 ' + (photo.last_shown_at || '—') + '）';
+    }
+    if (size) {
+      size.textContent = photo.width + '×' + photo.height + '（' + photo.format + '）';
+    }
+    return changed;
+  }
+
+  modeButtons.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var mode = btn.getAttribute('data-mode');
+      if (!mode || mode === modeSwitch.getAttribute('data-mode')) { return; }
+      applyModeUI(mode);
+      pulseSwitch();
+      var seq = ++requestSeq;
+      modeInput.value = mode;
+      fetch(form.action, {
+        method: 'POST',
+        body: new FormData(form),
+        headers: { 'X-Requested-With': 'fetch' }
+      }).then(function (resp) {
+        return resp.json();
+      }).then(function (data) {
+        if (seq !== requestSeq) { return; }
+        if (!data || !data.ok) {
+          applyModeUI(confirmedMode);
+          showTopFlash((data && data.message) || '切换摆放模式失败', 'error');
+          return;
+        }
+        confirmedMode = data.placement_mode;
+        applyModeUI(confirmedMode);
+        if (modeText) { modeText.textContent = modeLabels[confirmedMode] || confirmedMode; }
+        var switched = updateCurrentPhoto(data.current_photo);
+        if (switched) {
+          // 照片先瞬间切换，再开始相框旋转动画
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () { applyRotation(confirmedMode); });
+          });
+        } else {
+          applyRotation(confirmedMode);
+        }
+      }).catch(function () {
+        if (seq !== requestSeq) { return; }
+        applyModeUI(confirmedMode);
+        showTopFlash('切换摆放模式失败，请重试。', 'error');
+      });
+    });
+  });
+
+  var nextForm = document.getElementById('action-next-form');
+  var nextBtn = document.getElementById('action-next-btn');
+  var slideViewport = document.getElementById('overview-slide-viewport');
+  var nextBusy = false;
+
+  var SLIDE_EASE = 'transform 0.55s cubic-bezier(0.22, 1, 0.36, 1)';
+
+  function slideToPhoto(photo) {
+    return new Promise(function (resolve) {
+      if (!img || !slideViewport || !photo) {
+        updateCurrentPhoto(photo);
+        resolve();
+        return;
+      }
+      var nextSrc = photo.display_preview_url;
+      var incoming = document.createElement('img');
+      incoming.alt = '';
+      incoming.style.transition = 'none';
+      incoming.style.transform = 'translateX(100%)';
+      incoming.style.zIndex = '2';
+      var started = false;
+      var finished = false;
+
+      function finishSlide() {
+        if (finished) { return; }
+        finished = true;
+        img.style.transition = 'none';
+        incoming.style.transition = 'none';
+        img.src = nextSrc;
+        img.style.transform = 'translateX(0)';
+        incoming.remove();
+        void img.offsetWidth; // 确保无过渡复位后再恢复
+        requestAnimationFrame(function () {
+          img.style.transition = '';
+        });
+        updateCurrentPhoto(photo, true);
+        resolve();
+      }
+
+      function startSlide() {
+        if (started || finished) { return; }
+        started = true;
+        slideViewport.appendChild(incoming);
+        void incoming.offsetWidth; // 强制回流后再开始过渡
+        incoming.style.transition = SLIDE_EASE;
+        img.style.transition = SLIDE_EASE;
+        void img.offsetWidth;
+        incoming.style.transform = 'translateX(0)';
+        img.style.transform = 'translateX(-100%)';
+      }
+
+      // 必须等新照片真正加载并解码完成后再开始滑动，避免黑色块滑入
+      incoming.addEventListener('load', function () {
+        if (incoming.decode) {
+          incoming.decode().then(startSlide).catch(startSlide);
+        } else {
+          startSlide();
+        }
+      });
+      incoming.addEventListener('error', function () {
+        incoming.remove();
+        showTopFlash('换一张失败：新照片加载失败，请重试。', 'error');
+        resolve();
+      });
+      incoming.addEventListener('transitionend', function onEnd(ev) {
+        if (ev.propertyName !== 'transform' || ev.target !== incoming) { return; }
+        incoming.removeEventListener('transitionend', onEnd);
+        finishSlide();
+      });
+      incoming.src = nextSrc;
+      // 仅动画开始后的兜底，避免 transitionend 丢失导致卡住
+      setTimeout(function () {
+        if (started && !finished) { finishSlide(); }
+      }, 2000);
+    });
+  }
+
+  if (nextForm && nextBtn) {
+    nextForm.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      if (nextBusy) { return; }
+      nextBusy = true;
+      nextBtn.disabled = true;
+      nextBtn.textContent = '加载中…';
+      fetch(nextForm.action, {
+        method: 'POST',
+        body: new FormData(nextForm),
+        headers: { 'X-Requested-With': 'fetch' }
+      }).then(function (resp) {
+        return resp.json();
+      }).then(function (data) {
+        if (!data || !data.ok) {
+          showTopFlash((data && data.message) || '换一张失败，请重试。', 'error');
+          return;
+        }
+        var photo = data.current_photo;
+        if (!photo) {
+          updateCurrentPhoto(null);
+          return;
+        }
+        if (previewBox && previewBox.getAttribute('data-photo-id') === String(photo.id)) {
+          updateCurrentPhoto(photo);
+          return;
+        }
+        return slideToPhoto(photo);
+      }).catch(function () {
+        showTopFlash('换一张失败，请重试。', 'error');
+      }).finally(function () {
+        nextBusy = false;
+        nextBtn.disabled = false;
+        nextBtn.textContent = '换一张';
+      });
+    });
+  }
+})();
+</script>
 {% endblock %}
 

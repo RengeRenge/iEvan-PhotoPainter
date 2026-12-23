@@ -25,6 +25,53 @@
   </section>
 
   <section class="card">
+    <h2>OneDrive 自动备份</h2>
+    <dl class="kv">
+      <dt>备份文件</dt>
+      <dd>{{ backup_path or '未配置相册目录' }}</dd>
+      <dt>备份状态</dt>
+      <dd>
+        {% if backup_status.initialized %}
+          <span class="badge badge-ok">已开启</span>
+        {% else %}
+          <span class="badge badge-muted">尚未初始化（首次同步后自动备份）</span>
+        {% endif %}
+      </dd>
+      <dt>上次备份</dt>
+      <dd>{{ backup_status.last_upload_at or '—' }}</dd>
+      {% if backup_status.last_restore_at %}
+        <dt>上次自动恢复</dt>
+        <dd>{{ backup_status.last_restore_at }}{% if backup_status.last_restore_summary %}（{{ backup_status.last_restore_summary }}）{% endif %}</dd>
+      {% endif %}
+      {% if backup_status.last_import_at %}
+        <dt>上次导入备份</dt>
+        <dd>{{ backup_status.last_import_at }}{% if backup_status.last_import_summary %}（{{ backup_status.last_import_summary }}）{% endif %}</dd>
+      {% endif %}
+    </dl>
+    {% if backup_status.last_error %}
+      <p class="error-text">备份错误：{{ backup_status.last_error }}</p>
+    {% endif %}
+    <p class="muted">备份内容：运行设置、后台账号、WiFi/热点、默认图、全部照片调整参数，以及 rclone 配置（含 OneDrive 授权 token）。每次修改设置、照片调整、WiFi 或同步成功后自动上传；从 OneDrive 自动恢复时不会使用备份里的旧 token（保留当前授权），手动导入备份时会同时恢复 rclone 配置与相册目录，可直接继续同步。</p>
+    <p class="muted">备份文件包含 WiFi 密码、后台密码哈希与 OneDrive 授权 token，请勿公开分享相册目录或导出的备份文件。</p>
+    <div class="actions">
+      <form method="post" action="{{ url_for('settings_backup_now') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="secondary" {% if not rclone_source %}disabled{% endif %}>立即备份到 OneDrive</button>
+      </form>
+      <a class="button secondary" href="{{ url_for('settings_backup_export') }}">导出备份文件</a>
+    </div>
+    <hr style="border:none;border-top:1px solid var(--border);margin:14px 0">
+    <form method="post" action="{{ url_for('settings_backup_import') }}" enctype="multipart/form-data" onsubmit="return confirm('导入备份会覆盖当前运行配置、照片设置与 rclone 授权，确定继续吗？');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>导入备份（ievan-backup*.json，≤10MB）
+        <input type="file" name="backup_file" accept=".json,application/json" required>
+      </label>
+      <p class="muted">导入会恢复备份中的运行配置、后台账号、WiFi、默认图、照片参数，以及 rclone 配置（含 token）与相册目录，并自动同步照片；导入后无需重新授权 OneDrive。</p>
+      <button type="submit" class="secondary">导入备份</button>
+    </form>
+  </section>
+
+  <section class="card">
     <h2>刷新与选图</h2>
     <form method="post" action="{{ url_for('settings_general') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -42,9 +89,20 @@
         <label class="inline"><input type="radio" name="selection_mode" value="shuffle" {{ 'checked' if settings.selection_mode != 'random' else '' }}> 洗牌轮播（一轮内不重复，推荐）</label>
         <label class="inline"><input type="radio" name="selection_mode" value="random" {{ 'checked' if settings.selection_mode == 'random' else '' }}> 纯随机（允许重复，仅避免连续相同）</label>
       </div>
+      <label>摆放模式</label>
+      <div style="margin-bottom:12px">
+        <label class="inline"><input type="radio" name="placement_mode" value="any" {{ 'checked' if settings.placement_mode in ('', 'any') else '' }}> 不过滤（默认，所有照片参与；有配置按配置展示，无配置用默认参数）</label>
+        <label class="inline"><input type="radio" name="placement_mode" value="horizontal" {{ 'checked' if settings.placement_mode == 'horizontal' else '' }}> 横放（只轮播已配置横放的照片）</label>
+        <label class="inline"><input type="radio" name="placement_mode" value="vertical" {{ 'checked' if settings.placement_mode == 'vertical' else '' }}> 竖放（只轮播已配置竖放的照片）</label>
+      </div>
+      <p class="muted" style="margin:-4px 0 12px">相框实际只有横放/竖放两种方向，需按实际摆放选择；「不过滤」不是摆放方向，而是不做方向筛选的默认模式：所有照片都参与，有配置按配置展示（优先横放配置，其次竖放），没有配置使用默认参数（新同步的未配置照片也能直接显示）。照片可在调整页分别设置「横放 / 竖放」两套参数（可共存）。</p>
       <label class="inline" style="margin-bottom:12px">
         <input type="checkbox" name="auto_sync" value="1" {{ 'checked' if settings.auto_sync == '1' else '' }}> 定时刷新前自动同步 OneDrive
       </label>
+      <label class="inline" style="margin-bottom:8px">
+        <input type="checkbox" name="exif_overlay_enabled" value="1" {{ 'checked' if settings.exif_overlay_enabled == '1' else '' }}> 在照片上显示 EXIF 拍摄时间
+      </label>
+      <p class="muted" style="margin:-4px 0 12px">开启后自动读取照片 EXIF 拍摄时间（DateTimeOriginal），根据画面内容自动选择合适角落，并自动选用黑色或白色文字保证清晰；没有 EXIF 时间时该照片不显示水印。此选项为全局开关，切换后会自动重刷当前照片。</p>
       <div class="actions">
         <button type="submit" class="primary">保存设置</button>
       </div>
@@ -54,7 +112,7 @@
 
   <section class="card">
     <h2>默认图（空库兜底）</h2>
-    <p class="muted">当前默认图：<code>{{ settings.default_image }}</code>。上传的图片会自动裁剪并转为 800×480 六色 BMP。</p>
+    <p class="muted">当前默认图：<code>{{ settings.default_image }}</code>。上传的图片会自动裁剪适配相框。</p>
     <form method="post" action="{{ url_for('settings_default_image') }}" enctype="multipart/form-data">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label>选择图片（jpg / jpeg / png / heic / heif，≤50MB）
@@ -72,11 +130,11 @@
       <button type="submit" class="secondary">全部照片恢复默认调整</button>
     </form>
     <hr style="border:none;border-top:1px solid var(--border);margin:16px 0">
-    <h2>转码缓存</h2>
-    <p class="muted">缓存是纯派生物，可随时清空；下次刷新或预览时会从原图归档自动重建，不影响裁剪参数与原始照片。</p>
-    <form method="post" action="{{ url_for('settings_clear_cache') }}" onsubmit="return confirm('确定清空全部转码缓存吗？');">
+    <h2>缓存</h2>
+    <p class="muted">清空后下次使用时会自动重新生成，不影响照片与调整设置。</p>
+    <form method="post" action="{{ url_for('settings_clear_cache') }}" onsubmit="return confirm('确定清空全部缓存吗？');">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button type="submit" class="secondary">清空转码缓存</button>
+      <button type="submit" class="secondary">清空缓存</button>
     </form>
   </section>
 

@@ -9,27 +9,97 @@
   {% if not photo.enabled %}<span class="badge badge-warn">已停用</span>{% endif %}
 </p>
 
+<style>
+  .preview-toolbar { text-align: center; margin-bottom: 8px; }
+  .preview-box { overflow: hidden; }
+  #preview-refresh { margin-top: 10px; }
+  .state-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .state-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    background: var(--surface);
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .state-tab:hover { background: var(--muted-bg); text-decoration: none; }
+  .state-tab.active { border-color: var(--brand); color: var(--brand); box-shadow: 0 0 0 1px rgba(31, 136, 61, 0.25); }
+  .state-tab .state-flag { font-size: 11px; font-weight: 400; padding: 1px 6px; border-radius: 999px; background: var(--muted-bg); color: var(--muted); }
+  .state-tab .state-flag.configured { background: var(--ok-bg); color: var(--ok); }
+  .crop-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; align-items: start; }
+  .crop-controls > div { min-width: 0; }
+  .crop-controls label { margin: 0; font-size: 13px; }
+  .crop-controls input[type="range"] { margin-top: 4px; }
+  .crop-controls .slider-row { grid-template-columns: 44px minmax(0, 1fr) 24px; gap: 6px; margin-top: 2px; font-size: 13px; }
+  .crop-controls .slider-row input[type="number"] { margin-top: 0; padding: 4px 6px; height: 30px; font-size: 13px; }
+  .crop-controls .quick-rotations { margin-top: 5px !important; gap: 5px; }
+  .crop-controls .quick-rotations button { padding: 3px 8px; font-size: 12px; }
+  .crop-controls .watermark-field { grid-column: 1 / -1; }
+  .crop-controls .watermark-field label { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .crop-controls .watermark-field select { width: auto; min-width: 140px; margin-top: 0; padding: 5px 8px; font-size: 13px; }
+  .crop-controls .watermark-field input[type="date"],
+  .crop-controls .watermark-field input[type="time"] { width: auto; margin-top: 0; padding: 5px 8px; font-size: 13px; }
+  @media (max-width: 700px) {
+    .crop-controls { grid-template-columns: 1fr; }
+    .crop-controls .watermark-field { grid-column: auto; }
+  }
+</style>
 <div class="grid">
   <section class="card">
-    <h2>六色模拟预览（与刷屏结果一致）</h2>
+    <h2>普通预览</h2>
     <div class="preview-box">
-      <img id="preview" src="{{ url_for('photo_preview', photo_id=photo.id) }}" alt="六色预览">
+      <div class="preview-toolbar">
+        <button type="button" id="frame-orient" class="secondary">{{ '切换为水平预览' if preview_vertical else '切换为竖直预览' }}</button>
+      </div>
+      <div class="frame-stage" id="frame-stage">
+        <div class="frame-wrap{% if preview_vertical %} vertical{% endif %}" id="frame-wrap">
+          <div class="frame-rotor">
+            <div class="frame-shell">
+              <div class="frame-mat">
+                <canvas id="normal-preview" width="800" height="480" data-overlay-enabled="{{ '1' if exif_overlay_enabled else '0' }}" data-overlay-text="{{ exif_overlay_text }}" data-overlay-raw-time="{{ overlay_source_time }}" data-overlay-date-format="{{ date_format }}" data-overlay-position="{{ watermark_position }}"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="muted" id="preview-status" hidden></p>
     </div>
-    <p class="muted" id="preview-status">拖动滑块或输入角度后自动更新预览；保存后需「仅重刷当前图」才会刷到屏幕。</p>
+
+    <h3 style="margin-top:16px">六色模拟预览</h3>
+    <div class="preview-box">
+      <img id="preview" alt="六色预览" style="display:none" data-base-url="{{ url_for('photo_preview', photo_id=photo.id) }}">
+      <p class="muted" id="preview-placeholder">点击下方按钮生成六色效果预览。</p>
+      <p class="muted" id="sixcolor-status" hidden></p>
+    </div>
+    <button type="button" class="secondary" id="preview-refresh">生成六色预览</button>
   </section>
 
   <section class="card">
-    <h2>裁剪与旋转（非破坏性，只改参数）</h2>
+    <h2>裁剪与旋转</h2>
+    <div class="state-tabs" role="tablist" aria-label="摆放状态">
+      {% for st in ['horizontal', 'vertical'] %}
+      <a class="state-tab{{ ' active' if st == state else '' }}" href="{{ url_for('photo_detail', photo_id=photo.id, state=st) }}" role="tab" aria-selected="{{ 'true' if st == state else 'false' }}" data-state="{{ st }}" data-configured="{{ 'true' if st in configs else 'false' }}">
+        {{ state_labels[st] }}
+        {% if st in configs %}<span class="state-flag configured">已设置</span>{% else %}<span class="state-flag">未设置</span>{% endif %}
+      </a>
+      {% endfor %}
+    </div>
     <form method="post" action="{{ url_for('photo_update', photo_id=photo.id) }}" id="adjust-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <div class="controls">
+      <input type="hidden" name="next" id="next-field" value="{{ url_for('photo_detail', photo_id=photo.id, state=state) }}">
+      <input type="hidden" name="state" class="state-field" value="{{ state }}">
+      <div class="controls crop-controls">
         <div>
           <label>旋转角度（顺时针，0–359.9°）
-            <input type="range" id="rotation-range" min="0" max="359.9" step="0.1" value="{{ photo.rotation }}">
+            <input type="range" id="rotation-range" min="0" max="359.9" step="0.1" value="{{ config.rotation }}">
           </label>
           <div class="slider-row">
             <span class="muted">角度</span>
-            <input type="number" id="rotation" name="rotation" min="0" max="359.9" step="0.1" value="{{ photo.rotation }}" style="margin-top:0">
+            <input type="number" id="rotation" name="rotation" min="0" max="359.9" step="0.1" value="{{ config.rotation }}" style="margin-top:0">
             <span>°</span>
           </div>
           <div class="quick-rotations" style="margin-top:8px">
@@ -42,57 +112,95 @@
 
         <div>
           <label>缩放系数（1.0–4.0，相对默认填充）
-            <input type="range" id="zoom-range" min="1" max="4" step="0.05" value="{{ photo.zoom }}">
+            <input type="range" id="zoom-range" min="1" max="4" step="0.05" value="{{ config.zoom }}">
           </label>
           <div class="slider-row">
             <span class="muted">缩放</span>
-            <input type="number" id="zoom" name="zoom" min="1" max="4" step="0.05" value="{{ photo.zoom }}" style="margin-top:0">
+            <input type="number" id="zoom" name="zoom" min="1" max="4" step="0.05" value="{{ config.zoom }}" style="margin-top:0">
             <span>×</span>
           </div>
         </div>
 
         <div>
           <label>裁剪中心 X（0.0 左 – 1.0 右）
-            <input type="range" id="center_x-range" min="0" max="1" step="0.01" value="{{ photo.center_x }}">
+            <input type="range" id="center_x-range" min="0" max="1" step="0.01" value="{{ config.center_x }}">
           </label>
           <div class="slider-row">
             <span class="muted">中心 X</span>
-            <input type="number" id="center_x" name="center_x" min="0" max="1" step="0.01" value="{{ photo.center_x }}" style="margin-top:0">
+            <input type="number" id="center_x" name="center_x" min="0" max="1" step="0.01" value="{{ config.center_x }}" style="margin-top:0">
             <span></span>
           </div>
         </div>
 
         <div>
           <label>裁剪中心 Y（0.0 上 – 1.0 下）
-            <input type="range" id="center_y-range" min="0" max="1" step="0.01" value="{{ photo.center_y }}">
+            <input type="range" id="center_y-range" min="0" max="1" step="0.01" value="{{ config.center_y }}">
           </label>
           <div class="slider-row">
             <span class="muted">中心 Y</span>
-            <input type="number" id="center_y" name="center_y" min="0" max="1" step="0.01" value="{{ photo.center_y }}" style="margin-top:0">
+            <input type="number" id="center_y" name="center_y" min="0" max="1" step="0.01" value="{{ config.center_y }}" style="margin-top:0">
             <span></span>
           </div>
         </div>
+
+        <div class="watermark-field">
+          <label>时间水印位置
+            <select id="watermark-position" name="watermark_position">
+              <option value="auto" {{ 'selected' if watermark_position == 'auto' else '' }}>自动（避让主体）</option>
+              <option value="top-left" {{ 'selected' if watermark_position == 'top-left' else '' }}>左上角</option>
+              <option value="top-right" {{ 'selected' if watermark_position == 'top-right' else '' }}>右上角</option>
+              <option value="bottom-left" {{ 'selected' if watermark_position == 'bottom-left' else '' }}>左下角</option>
+              <option value="bottom-right" {{ 'selected' if watermark_position == 'bottom-right' else '' }}>右下角</option>
+              <option value="none" {{ 'selected' if watermark_position == 'none' else '' }}>不显示</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="watermark-field">
+          <label>日期格式
+            <select id="date-format" name="date_format">
+              {% for value, label in date_format_options %}
+              <option value="{{ value }}" {{ 'selected' if value == date_format else '' }}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        </div>
+
+        {% if not has_exif_time %}
+        <div class="watermark-field">
+          <label>拍摄时间（无 EXIF，时间可留空）
+            <input type="date" id="manual-taken-date" name="manual_taken_date" value="{{ manual_taken_date }}">
+            <input type="time" id="manual-taken-time" name="manual_taken_time" value="{{ manual_taken_time }}" aria-label="具体时间（可选）">
+          </label>
+        </div>
+        {% endif %}
       </div>
       <div class="actions" style="margin-top:16px">
         <button type="submit" class="primary">保存调整</button>
-        <button type="button" class="secondary" id="preview-refresh">刷新预览</button>
+        {% if is_current %}
+        <button type="submit" class="secondary" formaction="{{ url_for('photo_show', photo_id=photo.id) }}" disabled>切换展示</button>
+        {% elif switch_blocked_message %}
+        <button type="button" class="secondary switch-blocked" data-blocked-message="{{ switch_blocked_message }}" title="{{ switch_blocked_message }}">切换展示</button>
+        {% else %}
+        <button type="submit" class="secondary" formaction="{{ url_for('photo_show', photo_id=photo.id) }}">切换展示</button>
+        {% endif %}
       </div>
-      <p class="muted">当前：{{ '已自定义' if is_custom else '默认填充（居中裁剪）' }}。保存后原图归档不变，缓存会按新参数重建。</p>
     </form>
 
     <div class="actions" style="margin-top:14px">
       <form method="post" action="{{ url_for('photo_reset', photo_id=photo.id) }}" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="state" class="state-field" value="{{ state }}">
         <button type="submit" class="secondary">恢复默认</button>
       </form>
-      <form method="post" action="{{ url_for('action_redisplay') }}" class="inline-form">
+      <form method="post" action="{{ url_for('photo_config_clear', photo_id=photo.id) }}" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="photo_id" value="{{ photo.id }}">
-        <button type="submit" class="primary">仅重刷当前图</button>
+        <input type="hidden" name="state" class="state-field" value="{{ state }}">
+        <button type="submit" class="secondary" id="clear-state-btn" {{ 'disabled' if state not in configs else '' }}>清除此状态设置</button>
       </form>
       <form method="post" action="{{ url_for('photo_toggle', photo_id=photo.id) }}" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit" class="secondary">{{ '停用此照片' if photo.enabled else '启用此照片' }}</button>
+        <button type="submit" class="secondary">{{ '停用照片' if photo.enabled else '启用照片' }}</button>
       </form>
     </div>
   </section>
@@ -110,57 +218,362 @@
       number: document.getElementById(id)
     };
   });
-  var preview = document.getElementById('preview');
+  var canvas = document.getElementById('normal-preview');
+  var ctx = canvas.getContext('2d');
   var status = document.getElementById('preview-status');
+  var preview = document.getElementById('preview');
+  var placeholder = document.getElementById('preview-placeholder');
+  var sixStatus = document.getElementById('sixcolor-status');
+  function setSixStatus(text) {
+    if (!sixStatus) { return; }
+    sixStatus.textContent = text || '';
+    sixStatus.hidden = !text;
+  }
   var baseUrl = preview.dataset.baseUrl || "{{ url_for('photo_preview', photo_id=photo.id) }}";
-  var timer = null;
+  var normalImg = new Image();
+  var normalReady = false;
 
-  function readValues() {
+  function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+  function round2(v) { return Math.round(v * 100) / 100; }
+
+  // 与后端 render.crop_fill 完全一致的裁剪几何；同时计算中心点在当前旋转/缩放下真正可移动的范围
+  function computeGeometry(rot, zoom) {
+    if (!normalReady) { return null; }
+    var w = normalImg.naturalWidth, h = normalImg.naturalHeight;
+    if (!w || !h) { return null; }
+    var W = canvas.width, H = canvas.height;
+    var theta = rot * Math.PI / 180;
+    var cosA = Math.abs(Math.cos(theta)), sinA = Math.abs(Math.sin(theta));
+    var wr = w * cosA + h * sinA;
+    var hr = w * sinA + h * cosA;
+    var sCover = Math.max(W / wr, H / hr);
+    var sNeed = Math.max((W * cosA + H * sinA) / w, (W * sinA + H * cosA) / h);
+    var auto = Math.max(1, sNeed / sCover);
+    var scale = sCover * auto * zoom;
+    var cropW = Math.min(W / scale, wr);
+    var cropH = Math.min(H / scale, hr);
+    var eps = 1e-6;
+    var xLocked = cropW >= wr - eps;
+    var yLocked = cropH >= hr - eps;
     return {
-      rotation: fields.rotation.number.value,
-      zoom: fields.zoom.number.value,
-      center_x: fields.center_x.number.value,
-      center_y: fields.center_y.number.value
+      theta: theta, wr: wr, hr: hr, cropW: cropW, cropH: cropH,
+      xLocked: xLocked, yLocked: yLocked,
+      xMin: xLocked ? 0.5 : cropW / (2 * wr),
+      xMax: xLocked ? 0.5 : 1 - cropW / (2 * wr),
+      yMin: yLocked ? 0.5 : cropH / (2 * hr),
+      yMax: yLocked ? 0.5 : 1 - cropH / (2 * hr)
     };
   }
 
+  function updateAxis(id, value, locked, min, max, rewrite) {
+    var f = fields[id];
+    var minText = min.toFixed(2), maxText = max.toFixed(2);
+    f.range.min = minText;
+    f.range.max = maxText;
+    f.number.min = minText;
+    f.number.max = maxText;
+    f.range.value = value.toFixed(2);
+    f.range.disabled = locked;
+    f.number.disabled = locked;
+    if (rewrite) { f.number.value = value.toFixed(2); }
+  }
+
+  // 与后端 render.apply_exif_overlay / choose_overlay_layout 保持一致：
+  // 自动避让主体选角落、自定义位置、自动黑白、竖放时文字按观看方向排版
+  var exifOverlayEnabled = canvas.dataset.overlayEnabled === '1';
+  var exifOverlayText = canvas.dataset.overlayText || '';
+  var exifOverlayPosition = canvas.dataset.overlayPosition || 'auto';
+  var overlayRawTime = canvas.dataset.overlayRawTime || '';
+  var overlayDateFormat = canvas.dataset.overlayDateFormat || 'YYYY-MM-DD HH:mm';
+  var manualDate = document.getElementById('manual-taken-date');
+  var manualTime = document.getElementById('manual-taken-time');
+  var dateFormatSelect = document.getElementById('date-format');
+  var manualTakenAt = '';
+  var OVERLAY_REGION_W = 260, OVERLAY_REGION_H = 40, OVERLAY_MARGIN = 16;
+
+  // 与后端 render.format_watermark_text 保持一致：格式仅日期或来源无时间时不显示时间
+  function formatOverlayText(raw, fmt) {
+    if (!raw) { return ''; }
+    var m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(raw);
+    if (!m) { return raw.slice(0, 16); }
+    var hasTime = m[4] !== undefined && m[5] !== undefined;
+    var text = fmt || 'YYYY-MM-DD HH:mm';
+    if (text.indexOf('HH:mm') !== -1) {
+      if (hasTime) {
+        text = text.replace('HH:mm', m[4] + ':' + m[5]);
+      } else {
+        text = text.replace(/\s*HH:mm/, '');
+      }
+    }
+    return text.replace('YYYY', m[1]).replace('MM', m[2]).replace('DD', m[3]);
+  }
+
+  function composeManualTakenAt() {
+    if (!manualDate) { return; }
+    var d = manualDate.value || '';
+    var t = manualTime ? (manualTime.value || '') : '';
+    manualTakenAt = d ? (t ? d + ' ' + t : d) : '';
+  }
+
+  function currentOverlayRawTime() {
+    if (manualDate) { return manualTakenAt; }
+    return overlayRawTime;
+  }
+
+  function refreshOverlayText() {
+    exifOverlayText = formatOverlayText(currentOverlayRawTime(), overlayDateFormat);
+  }
+
+  // 无 EXIF 时手动填写拍摄日期/时间与日期格式：即时更新时间水印预览
+  if (manualDate) {
+    composeManualTakenAt();
+    var onManualChanged = function () {
+      composeManualTakenAt();
+      refreshOverlayText();
+      if (normalReady) { refreshNormal(false); }
+      markStale();
+    };
+    manualDate.addEventListener('input', onManualChanged);
+    manualDate.addEventListener('change', onManualChanged);
+    if (manualTime) {
+      manualTime.addEventListener('input', onManualChanged);
+      manualTime.addEventListener('change', onManualChanged);
+    }
+  }
+
+  if (dateFormatSelect) {
+    dateFormatSelect.addEventListener('change', function () {
+      overlayDateFormat = this.value || 'YYYY-MM-DD HH:mm';
+      refreshOverlayText();
+      if (normalReady) { refreshNormal(false); }
+      markStale();
+    });
+  }
+
+  function overlayRegionRect(name, W, H) {
+    var bw = Math.min(OVERLAY_REGION_W, W), bh = Math.min(OVERLAY_REGION_H, H);
+    var x = name.indexOf('right') !== -1 ? W - OVERLAY_MARGIN - bw : OVERLAY_MARGIN;
+    var y = name.indexOf('top') === 0 ? OVERLAY_MARGIN : H - OVERLAY_MARGIN - bh;
+    return { x: clamp(Math.round(x), 0, W - bw), y: clamp(Math.round(y), 0, H - bh), bw: bw, bh: bh };
+  }
+
+  function overlayRegionMetrics(c, rect) {
+    var bw = rect.bw, bh = rect.bh;
+    var data = c.getImageData(rect.x, rect.y, bw, bh).data;
+    var n = bw * bh, luma = new Float32Array(n), sum = 0, sumSq = 0, satSum = 0, idx = 0;
+    for (var py = 0; py < bh; py++) {
+      for (var px = 0; px < bw; px++) {
+        var off = (py * bw + px) * 4;
+        var r = data[off], g = data[off + 1], b = data[off + 2];
+        var v = 0.299 * r + 0.587 * g + 0.114 * b;
+        luma[idx++] = v; sum += v; sumSq += v * v;
+        satSum += (Math.max(r, g, b) - Math.min(r, g, b)) / 255.0;
+      }
+    }
+    var mean = sum / n;
+    var std = Math.sqrt(Math.max(0, sumSq / n - mean * mean));
+    var edgeH = 0, edgeV = 0;
+    if (bw > 1) {
+      for (var ey = 0; ey < bh; ey++) {
+        for (var ex = 0; ex < bw - 1; ex++) {
+          edgeH += Math.abs(luma[ey * bw + ex] - luma[ey * bw + ex + 1]);
+        }
+      }
+      edgeH /= bh * (bw - 1);
+    }
+    if (bh > 1) {
+      for (var ey2 = 0; ey2 < bh - 1; ey2++) {
+        for (var ex2 = 0; ex2 < bw; ex2++) {
+          edgeV += Math.abs(luma[ey2 * bw + ex2] - luma[(ey2 + 1) * bw + ex2]);
+        }
+      }
+      edgeV /= bw * (bh - 1);
+    }
+    var edge = (edgeH + edgeV) / 255.0;
+    var saliency = edge * 0.6 + (satSum / n) * 0.4;
+    return { mean: mean, std: std, edge: edge, saliency: saliency };
+  }
+
+  function chooseOverlayLayout(c, W, H) {
+    if (exifOverlayPosition !== 'auto') {
+      var custom = overlayRegionRect(exifOverlayPosition, W, H);
+      var st = overlayRegionMetrics(c, custom);
+      return { name: exifOverlayPosition, color: st.mean >= 127.5 ? '#000' : '#fff', x: custom.x, y: custom.y };
+    }
+    var names = ['bottom-right', 'bottom-left', 'top-right', 'top-left'];
+    var best = { name: 'bottom-right', color: '#000', score: -1e9, x: 0, y: 0 };
+    for (var i = 0; i < names.length; i++) {
+      var name = names[i];
+      var rect = overlayRegionRect(name, W, H);
+      var m = overlayRegionMetrics(c, rect);
+      var contrast = Math.abs(m.mean - 127.5) / 127.5;
+      var score = contrast * 1.4 - (m.std / 127.5) * 1.0 - m.edge * 1.8 - m.saliency * 1.5;
+      if (score > best.score) {
+        best = { name: name, color: m.mean >= 127.5 ? '#000' : '#fff', score: score, x: rect.x, y: rect.y };
+      }
+    }
+    return best;
+  }
+
+  function drawExifOverlay() {
+    if (!exifOverlayEnabled || !exifOverlayText || exifOverlayPosition === 'none') { return; }
+    var activeCtx = ctx, activeW = canvas.width, activeH = canvas.height, view = null;
+    if (frameVertical) {
+      // 竖放预览整体逆时针旋转 90° 观看：先把画面转到观看方向，再按观看方向排版
+      view = document.createElement('canvas');
+      view.width = canvas.height; view.height = canvas.width;
+      activeCtx = view.getContext('2d');
+      activeCtx.translate(0, view.height);
+      activeCtx.rotate(-Math.PI / 2);
+      activeCtx.drawImage(canvas, 0, 0);
+      activeCtx.setTransform(1, 0, 0, 1, 0, 0);
+      activeW = view.width; activeH = view.height;
+    }
+    var layout = chooseOverlayLayout(activeCtx, activeW, activeH);
+    var bw = Math.min(OVERLAY_REGION_W, activeW), bh = Math.min(OVERLAY_REGION_H, activeH);
+    activeCtx.save();
+    activeCtx.font = '20px "DejaVu Sans", "Segoe UI", Arial, sans-serif';
+    activeCtx.textBaseline = 'top';
+    activeCtx.fillStyle = layout.color;
+    var tw = activeCtx.measureText(exifOverlayText).width;
+    var tx = layout.name.indexOf('right') !== -1 ? layout.x + bw - 10 - tw : layout.x + 10;
+    var ty = layout.y + (bh - 24) / 2;
+    activeCtx.fillText(exifOverlayText, tx, ty);
+    activeCtx.restore();
+    if (frameVertical && view) {
+      // 把观看方向已排好版的画面顺时针转回 800×480 画布，CSS 再逆时针旋转显示
+      ctx.save();
+      ctx.translate(canvas.width, 0);
+      ctx.rotate(Math.PI / 2);
+      ctx.drawImage(view, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  function drawNormal(g, cx, cy) {
+    var w = normalImg.naturalWidth, h = normalImg.naturalHeight;
+    var W = canvas.width, H = canvas.height;
+    var left = clamp(cx * g.wr - g.cropW / 2, 0, g.wr - g.cropW);
+    var top = clamp(cy * g.hr - g.cropH / 2, 0, g.hr - g.cropH);
+    var sx = W / g.cropW, sy = H / g.cropH;
+    ctx.save();
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    ctx.translate(-left * sx, -top * sy);
+    ctx.scale(sx, sy);
+    ctx.translate(g.wr / 2, g.hr / 2);
+    ctx.rotate(g.theta);
+    ctx.drawImage(normalImg, -w / 2, -h / 2);
+    ctx.restore();
+    drawExifOverlay();
+  }
+
+  // 按当前参数重新计算几何、限制中心点范围并重绘普通预览
+  function refreshNormal(rewrite) {
+    var rot = parseFloat(fields.rotation.number.value) || 0;
+    var zoom = parseFloat(fields.zoom.number.value) || 1;
+    if (zoom < 1) { zoom = 1; }
+    var cx = parseFloat(fields.center_x.number.value);
+    var cy = parseFloat(fields.center_y.number.value);
+    if (isNaN(cx)) { cx = 0.5; }
+    if (isNaN(cy)) { cy = 0.5; }
+    var g = computeGeometry(rot, zoom);
+    if (!g) { return null; }
+    cx = clamp(cx, g.xMin, g.xMax);
+    cy = clamp(cy, g.yMin, g.yMax);
+    updateAxis('center_x', cx, g.xLocked, g.xMin, g.xMax, rewrite);
+    updateAxis('center_y', cy, g.yLocked, g.yMin, g.yMax, rewrite);
+    canvas.style.cursor = (g.xLocked && g.yLocked) ? 'default' : 'grab';
+    drawNormal(g, cx, cy);
+    return { g: g, cx: cx, cy: cy };
+  }
+
+  normalImg.onload = function () {
+    normalReady = true;
+    refreshNormal(true);
+  };
+  normalImg.onerror = function () {
+    if (!status) { return; }
+    status.hidden = false;
+    status.textContent = '普通预览加载失败，仍可调整参数并保存。';
+  };
+  normalImg.src = "{{ url_for('photo_normal', photo_id=photo.id, v=photo.content_hash[:12]) }}";
+
+  function markStale() {
+    if (preview.style.display === 'none') { return; }
+    setSixStatus('参数已修改；点击「生成六色预览」查看效果。');
+  }
+
   function updatePreview() {
-    var v = readValues();
-    var url = baseUrl + '?rotation=' + encodeURIComponent(v.rotation) +
-      '&zoom=' + encodeURIComponent(v.zoom) +
-      '&center_x=' + encodeURIComponent(v.center_x) +
-      '&center_y=' + encodeURIComponent(v.center_y) +
-      '&t=' + Date.now();
-    status.textContent = '正在生成六色预览（首次约需数秒）…';
+    var rot = parseFloat(fields.rotation.number.value) || 0;
+    var zoom = parseFloat(fields.zoom.number.value) || 1;
+    var cx = parseFloat(fields.center_x.number.value); if (isNaN(cx)) { cx = 0.5; }
+    var cy = parseFloat(fields.center_y.number.value); if (isNaN(cy)) { cy = 0.5; }
+    var url = baseUrl + '?rotation=' + encodeURIComponent(rot) +
+      '&zoom=' + encodeURIComponent(zoom) +
+      '&center_x=' + encodeURIComponent(cx) +
+      '&center_y=' + encodeURIComponent(cy) +
+      '&watermark_position=' + encodeURIComponent(exifOverlayPosition);
+    if (manualDate) {
+      url += '&manual_taken_at=' + encodeURIComponent(manualTakenAt);
+    }
+    url += '&date_format=' + encodeURIComponent(overlayDateFormat);
+    url += '&t=' + Date.now();
+    setSixStatus('正在生成六色预览…');
     var img = new Image();
     img.onload = function () {
       preview.src = img.src;
-      status.textContent = '预览已更新；保存后点「仅重刷当前图」刷到屏幕。';
+      preview.style.display = '';
+      if (placeholder) { placeholder.style.display = 'none'; }
+      setSixStatus('六色预览已更新。');
     };
     img.onerror = function () {
-      status.textContent = '预览生成失败，请检查参数或稍后重试。';
+      setSixStatus('六色预览生成失败，请稍后重试。');
     };
     img.src = url;
   }
 
-  function schedulePreview() {
-    if (timer) { clearTimeout(timer); }
-    timer = setTimeout(updatePreview, 350);
+  function onParamChanged() {
+    refreshNormal(true);
+    markStale();
+  }
+
+  var watermarkSelect = document.getElementById('watermark-position');
+  if (watermarkSelect) {
+    watermarkSelect.addEventListener('change', function () {
+      exifOverlayPosition = this.value || 'auto';
+      if (watermarkPositions && currentState) {
+        watermarkPositions[currentState] = exifOverlayPosition;
+      }
+      refreshNormal(false);
+      markStale();
+    });
   }
 
   ids.forEach(function (id) {
     fields[id].range.addEventListener('input', function () {
       fields[id].number.value = this.value;
-      schedulePreview();
+      onParamChanged();
     });
     fields[id].number.addEventListener('input', function () {
-      var min = parseFloat(fields[id].range.min);
-      var max = parseFloat(fields[id].range.max);
+      var min = parseFloat(this.min);
+      var max = parseFloat(this.max);
       var v = parseFloat(this.value);
       if (!isNaN(v)) {
-        fields[id].range.value = Math.max(min, Math.min(max, v));
+        fields[id].range.value = clamp(v, min, max);
       }
-      schedulePreview();
+      refreshNormal(false);
+      markStale();
+    });
+    fields[id].number.addEventListener('change', function () {
+      var min = parseFloat(this.min);
+      var max = parseFloat(this.max);
+      var v = parseFloat(this.value);
+      if (!isNaN(v)) {
+        this.value = clamp(v, min, max);
+        fields[id].range.value = this.value;
+      }
+      onParamChanged();
     });
   });
 
@@ -169,44 +582,177 @@
       var value = this.getAttribute('data-rotation');
       fields.rotation.range.value = value;
       fields.rotation.number.value = value;
-      schedulePreview();
+      onParamChanged();
     });
   });
 
-  // 拖拽预览画布调整裁剪中心（图片跟随拖动方向移动）
+  // 根据预览卡片可用宽度动态设置相框宽度（仅在宽度变化时更新，避免旋转动画期间反复触发布局）
+  var frameStage = document.getElementById('frame-stage');
+  var lastStageWidth = -1;
+  function fitFrame() {
+    if (!frameStage) { return; }
+    var width = frameStage.clientWidth;
+    if (width <= 0 || width === lastStageWidth) { return; }
+    lastStageWidth = width;
+    frameStage.style.setProperty('--frame-w', Math.max(160, Math.min(560, width - 16)) + 'px');
+  }
+  fitFrame();
+  window.addEventListener('resize', fitFrame);
+  if (window.ResizeObserver) {
+    new ResizeObserver(fitFrame).observe(frameStage);
+  }
+
+  // 相框横竖预览切换（竖直预览整体逆时针旋转 90°，左侧竖条随之转到底部）
+  var frameWrap = document.getElementById('frame-wrap');
+  var orientBtn = document.getElementById('frame-orient');
+  var frameVertical = {{ 'true' if preview_vertical else 'false' }};
+  function setFrameVertical(vertical) {
+    frameVertical = vertical;
+    frameWrap.classList.toggle('vertical', frameVertical);
+    orientBtn.textContent = frameVertical ? '切换为水平预览' : '切换为竖直预览';
+    if (normalReady) { refreshNormal(false); }
+  }
+  orientBtn.addEventListener('click', function () {
+    setFrameVertical(!frameVertical);
+  });
+
+  // 横放/竖放状态切换：不刷新页面，保留未保存参数并播放相框旋转动画
+  var stateValues = {{ state_values | tojson }};
+  var configuredStates = {{ configured_states | tojson }};
+  var watermarkPositions = {{ watermark_positions | tojson }};
+  var currentState = "{{ state }}";
+  var stateTabs = Array.prototype.slice.call(document.querySelectorAll('.state-tab'));
+  var stateFields = Array.prototype.slice.call(document.querySelectorAll('.state-field'));
+  var clearBtn = document.getElementById('clear-state-btn');
+  var nextField = document.getElementById('next-field');
+
+  function readFormValues() {
+    return {
+      rotation: parseFloat(fields.rotation.number.value) || 0,
+      zoom: parseFloat(fields.zoom.number.value) || 1,
+      center_x: isNaN(parseFloat(fields.center_x.number.value)) ? 0.5 : parseFloat(fields.center_x.number.value),
+      center_y: isNaN(parseFloat(fields.center_y.number.value)) ? 0.5 : parseFloat(fields.center_y.number.value)
+    };
+  }
+
+  function applyFormValues(values) {
+    ids.forEach(function (id) {
+      var v = values[id];
+      fields[id].number.value = v;
+      fields[id].range.value = v;
+    });
+    refreshNormal(true);
+  }
+
+  function switchState(nextState) {
+    if (nextState === currentState || !stateValues[nextState]) { return; }
+    stateValues[currentState] = readFormValues();
+    if (watermarkSelect) { watermarkPositions[currentState] = watermarkSelect.value || 'auto'; }
+    currentState = nextState;
+    if (watermarkSelect) { watermarkSelect.value = watermarkPositions[currentState] || 'auto'; }
+    exifOverlayPosition = watermarkSelect ? (watermarkSelect.value || 'auto') : exifOverlayPosition;
+    applyFormValues(stateValues[currentState]);
+
+    stateTabs.forEach(function (tab) {
+      var active = tab.getAttribute('data-state') === currentState;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    stateFields.forEach(function (input) { input.value = currentState; });
+    if (nextField) {
+      nextField.value = "{{ url_for('photo_detail', photo_id=photo.id) }}?state=" + encodeURIComponent(currentState);
+    }
+    var configured = configuredStates.indexOf(currentState) !== -1;
+    if (clearBtn) { clearBtn.disabled = !configured; }
+    setFrameVertical(currentState === 'vertical');
+    markStale();
+    if (window.history && window.history.replaceState) {
+      var url = "{{ url_for('photo_detail', photo_id=photo.id) }}?state=" + encodeURIComponent(currentState);
+      window.history.replaceState(null, '', url);
+    }
+  }
+
+  stateTabs.forEach(function (tab) {
+    tab.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      switchState(tab.getAttribute('data-state'));
+    });
+  });
+
+  // 拖拽普通预览画布调整裁剪中心：无可移动空间的方向锁定不变；有空间时限制在有效范围内
   var dragging = null;
-  preview.style.cursor = 'grab';
-  preview.style.touchAction = 'none';
-  preview.addEventListener('pointerdown', function (ev) {
+  canvas.style.cursor = 'grab';
+  canvas.style.touchAction = 'none';
+  canvas.addEventListener('pointerdown', function (ev) {
+    var state = refreshNormal(true);
+    if (!state) { return; }
+    if (state.g.xLocked && state.g.yLocked) { return; }
     dragging = {
       x: ev.clientX,
       y: ev.clientY,
-      cx: parseFloat(fields.center_x.number.value),
-      cy: parseFloat(fields.center_y.number.value)
+      cx: state.cx,
+      cy: state.cy,
+      g: state.g
     };
-    try { preview.setPointerCapture(ev.pointerId); } catch (e) {}
-    preview.style.cursor = 'grabbing';
+    try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}
+    canvas.style.cursor = 'grabbing';
     ev.preventDefault();
   });
-  preview.addEventListener('pointermove', function (ev) {
+  canvas.addEventListener('pointermove', function (ev) {
     if (!dragging) { return; }
-    var rect = preview.getBoundingClientRect();
-    var zoom = parseFloat(fields.zoom.number.value) || 1;
-    var dx = (ev.clientX - dragging.x) / Math.max(1, rect.width) / zoom;
-    var dy = (ev.clientY - dragging.y) / Math.max(1, rect.height) / zoom;
-    var cx = Math.max(0, Math.min(1, dragging.cx - dx));
-    var cy = Math.max(0, Math.min(1, dragging.cy - dy));
-    fields.center_x.number.value = cx.toFixed(2);
-    fields.center_x.range.value = cx;
-    fields.center_y.number.value = cy.toFixed(2);
-    fields.center_y.range.value = cy;
-    schedulePreview();
+    var g = dragging.g;
+    var rect = canvas.getBoundingClientRect();
+    var moveX = ev.clientX - dragging.x;
+    var moveY = ev.clientY - dragging.y;
+    var rectW = rect.width, rectH = rect.height;
+    if (frameVertical) {
+      // 画布随相框逆时针旋转 90°：把屏幕位移换算回画布本地坐标
+      var tx = moveX;
+      moveX = -moveY;
+      moveY = tx;
+      var tw = rectW;
+      rectW = rectH;
+      rectH = tw;
+    }
+    var cx = dragging.cx, cy = dragging.cy;
+    if (!g.xLocked) {
+      var dx = moveX * g.cropW / (Math.max(1, rectW) * g.wr);
+      cx = clamp(round2(dragging.cx - dx), g.xMin, g.xMax);
+    }
+    if (!g.yLocked) {
+      var dy = moveY * g.cropH / (Math.max(1, rectH) * g.hr);
+      cy = clamp(round2(dragging.cy - dy), g.yMin, g.yMax);
+    }
+    var changed = false;
+    if (!g.xLocked && cx.toFixed(2) !== fields.center_x.number.value) {
+      fields.center_x.number.value = cx.toFixed(2);
+      fields.center_x.range.value = cx.toFixed(2);
+      changed = true;
+    }
+    if (!g.yLocked && cy.toFixed(2) !== fields.center_y.number.value) {
+      fields.center_y.number.value = cy.toFixed(2);
+      fields.center_y.range.value = cy.toFixed(2);
+      changed = true;
+    }
+    if (changed) {
+      refreshNormal(false);
+      markStale();
+    }
   });
-  function endDrag() { dragging = null; preview.style.cursor = 'grab'; }
-  preview.addEventListener('pointerup', endDrag);
-  preview.addEventListener('pointercancel', endDrag);
+  function endDrag() {
+    dragging = null;
+    canvas.style.cursor = (fields.center_x.disabled && fields.center_y.disabled) ? 'default' : 'grab';
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
 
   document.getElementById('preview-refresh').addEventListener('click', updatePreview);
+
+  document.querySelectorAll('.switch-blocked').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      showTopFlash(btn.getAttribute('data-blocked-message'));
+    });
+  });
 })();
 </script>
 {% endblock %}

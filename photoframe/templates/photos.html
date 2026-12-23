@@ -1,12 +1,73 @@
 {% extends "base.html" %}
 {% block title %}照片库 - iEvan PhotoPainter{% endblock %}
 {% block content %}
+<style>
+  .upload-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .upload-bar input[type="file"] { display: none; }
+  .upload-bar .hint { font-size: 13px; color: var(--muted); }
+  .btn-spinner {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-right: 6px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    vertical-align: -2px;
+    animation: btn-spin 0.7s linear infinite;
+  }
+  button.is-loading:disabled { opacity: 0.8; cursor: wait; }
+  @keyframes btn-spin { to { transform: rotate(360deg); } }
+  .photo-card { position: relative; }
+  .photo-card-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: rgba(255, 255, 255, 0.78);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    border-radius: var(--radius);
+  }
+  .photo-card-overlay[hidden] { display: none !important; }
+  .photo-card-overlay .btn-spinner {
+    width: 26px;
+    height: 26px;
+    margin: 0;
+    border-width: 3px;
+    border-color: var(--brand);
+    border-right-color: transparent;
+  }
+</style>
 <h1>照片库</h1>
 <div class="toolbar">
-  <a href="{{ url_for('photos_page', filter='all') }}" class="{{ 'active' if filter == 'all' else '' }}">全部（{{ total_all }}）</a>
-  <a href="{{ url_for('photos_page', filter='enabled') }}" class="{{ 'active' if filter == 'enabled' else '' }}">已启用（{{ enabled_count }}）</a>
-  <a href="{{ url_for('photos_page', filter='disabled') }}" class="{{ 'active' if filter == 'disabled' else '' }}">已停用（{{ total_all - enabled_count }}）</a>
-  <span class="muted">当前筛选 {{ total }} 张；第 {{ page }} / {{ pages }} 页</span>
+  <a href="{{ url_for('photos_page', filter='all') }}" data-filter="all" class="{{ 'active' if filter == 'all' else '' }}">全部（{{ total_all }}）</a>
+  <a href="{{ url_for('photos_page', filter='enabled') }}" data-filter="enabled" class="{{ 'active' if filter == 'enabled' else '' }}">已启用（{{ enabled_count }}）</a>
+  <a href="{{ url_for('photos_page', filter='disabled') }}" data-filter="disabled" class="{{ 'active' if filter == 'disabled' else '' }}">已停用（{{ total_all - enabled_count }}）</a>
+  <span class="muted" id="photo-list-summary">当前筛选 {{ total }} 张；第 {{ page }} / {{ pages }} 页</span>
+</div>
+
+<div class="upload-bar">
+  <form id="photo-upload-form" method="post" action="{{ url_for('photos_upload') }}" enctype="multipart/form-data" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="filter" value="{{ filter }}">
+    <input type="hidden" name="page" value="{{ page }}">
+    <input type="file" id="photo-upload-input" name="photo" accept=".jpg,.jpeg,.png,.heic,.heif" hidden>
+    <button type="button" class="primary" id="photo-upload-btn">上传照片</button>
+  </form>
+  <form method="post" action="{{ url_for('action_sync') }}" class="inline-form" data-sync-form>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="next" value="{{ url_for('photos_page', filter=filter, page=page) }}">
+    <button type="submit" class="secondary" id="photos-sync-btn">同步 OneDrive</button>
+  </form>
+  <span class="hint" id="photo-upload-hint">支持 JPG/PNG/HEIC，单张 ≤50MB；同名不覆盖，上传后同步到 OneDrive。</span>
 </div>
 
 {% if photos %}
@@ -14,24 +75,52 @@
   {% for p in photos %}
   <div class="photo-card {{ 'current' if current_photo_id == p.id else '' }}">
     <a href="{{ url_for('photo_detail', photo_id=p.id) }}">
-      <img class="thumb" loading="lazy" src="{{ url_for('photo_thumb', photo_id=p.id) }}" alt="{{ p.rel_path }}">
+      <img class="thumb" loading="lazy" src="{{ url_for('photo_thumb', photo_id=p.id, v=p.content_hash[:12]) }}" alt="{{ p.rel_path }}">
     </a>
     <div class="meta">
       <div class="name" title="{{ p.rel_path }}">{{ p.rel_path }}</div>
       <div>
         {% if current_photo_id == p.id %}<span class="badge badge-ok">当前显示</span>{% endif %}
         {% if p.enabled %}<span class="badge badge-muted">启用</span>{% else %}<span class="badge badge-warn">已停用</span>{% endif %}
+        {% set states = config_states.get(p.id, []) %}
+        {% if states %}
+        <span class="mode-icons" aria-label="已配置的摆放状态">
+          {% for st in states %}
+            {% if st == 'horizontal' %}<span class="mode-icon h" title="横放：横放模式使用"></span>
+            {% else %}<span class="mode-icon v" title="竖放：竖放模式使用"></span>{% endif %}
+          {% endfor %}
+        </span>
+        {% endif %}
       </div>
-      <div>显示 {{ p.shown_count }} 次{% if p.last_shown_at %} · 上次 {{ p.last_shown_at }}{% endif %}</div>
       <div class="row">
-        <a class="button secondary small" href="{{ url_for('photo_detail', photo_id=p.id) }}">调整</a>
+        {% set switch_blocked = placement_mode in ('horizontal', 'vertical') and placement_mode not in states %}
+        {% if switch_blocked and current_photo_id != p.id %}
+        {% set blocked_msg = '饱饱，这张照片还未配置' ~ ('横放' if placement_mode == 'horizontal' else '竖放') ~ '的参数，先去配置一下' %}
+        <button type="button" class="secondary small switch-blocked" data-blocked-message="{{ blocked_msg }}" title="{{ blocked_msg }}">切换</button>
+        {% else %}
+        <form method="post" action="{{ url_for('photo_show', photo_id=p.id) }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="next" value="{{ url_for('photos_page', filter=filter, page=page) }}">
+          <button type="submit" class="primary small" {{ 'disabled' if current_photo_id == p.id else '' }}>切换</button>
+        </form>
+        {% endif %}
         <form method="post" action="{{ url_for('photo_toggle', photo_id=p.id) }}" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <input type="hidden" name="filter" value="{{ filter }}">
           <input type="hidden" name="page" value="{{ page }}">
           <button type="submit" class="secondary small">{{ '停用' if p.enabled else '启用' }}</button>
         </form>
+        <form method="post" action="{{ url_for('photo_delete', photo_id=p.id) }}" class="inline-form" data-delete-form data-confirm="{{ '确定删除「' ~ p.rel_path ~ '」吗？将同时从 OneDrive 相册删除，无法撤销。' }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="filter" value="{{ filter }}">
+          <input type="hidden" name="page" value="{{ page }}">
+          <button type="submit" class="danger small">删除</button>
+        </form>
       </div>
+    </div>
+    <div class="photo-card-overlay" hidden>
+      <span class="btn-spinner" aria-hidden="true"></span>
+      <span class="delete-overlay-text">删除中…</span>
     </div>
   </div>
   {% endfor %}
@@ -48,5 +137,223 @@
 <p class="muted">照片库为空：请先在「设置 → 相册目录」选择 OneDrive 文件夹，再点击「立即同步 OneDrive」。</p>
 {% endif %}
 
-<p class="muted">后台不提供删除原图功能；想暂时隐藏请点「停用」（原图与归档始终保留）。要真正删除某张照片，请在 OneDrive 相册文件夹删除，相框下次同步成功后自动清理本地。</p>
+<p class="muted">想暂时隐藏照片请点「停用」；「删除」会同时删除 OneDrive 相册中的文件，无法撤销；也可直接在 OneDrive 中增删，相框下次同步后会自动更新。</p>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  document.querySelectorAll('.switch-blocked').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      showTopFlash(btn.getAttribute('data-blocked-message'));
+    });
+  });
+
+  var uploadForm = document.getElementById('photo-upload-form');
+  var uploadInput = document.getElementById('photo-upload-input');
+  var uploadBtn = document.getElementById('photo-upload-btn');
+  var uploadHint = document.getElementById('photo-upload-hint');
+  if (uploadForm && uploadInput && uploadBtn) {
+    uploadBtn.addEventListener('click', function () {
+      uploadInput.click();
+    });
+    uploadInput.addEventListener('change', function () {
+      if (!uploadInput.files || !uploadInput.files.length) return;
+      var file = uploadInput.files[0];
+      uploadBtn.disabled = true;
+      uploadBtn.classList.add('is-loading');
+      uploadBtn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span>上传中…';
+      if (uploadHint) uploadHint.textContent = '正在上传「' + file.name + '」到 OneDrive…';
+      uploadForm.submit();
+    });
+  }
+
+  function updatePhotoCounts(data) {
+    var labels = { all: '全部', enabled: '已启用', disabled: '已停用' };
+    var counts = {
+      all: data.total_all,
+      enabled: data.enabled_count,
+      disabled: data.total_all - data.enabled_count
+    };
+    document.querySelectorAll('.toolbar a[data-filter]').forEach(function (link) {
+      var key = link.getAttribute('data-filter');
+      if (Object.prototype.hasOwnProperty.call(labels, key)) {
+        link.textContent = labels[key] + '（' + counts[key] + '）';
+      }
+    });
+    var summary = document.getElementById('photo-list-summary');
+    if (summary && typeof data.filtered_total === 'number') {
+      summary.textContent = '当前筛选 ' + data.filtered_total + ' 张；第 ' + data.page + ' / ' + data.pages + ' 页';
+    }
+  }
+
+  function resetDeleteState(card, form, overlay, originallyDisabled) {
+    form.dataset.submitting = '';
+    if (overlay) overlay.hidden = true;
+    if (card) {
+      card.querySelectorAll('button').forEach(function (button) {
+        button.disabled = originallyDisabled.indexOf(button) !== -1;
+      });
+    }
+  }
+
+  function setDeleteOverlayText(card, text) {
+    if (!card) return;
+    var label = card.querySelector('.delete-overlay-text');
+    if (label) label.textContent = text;
+  }
+
+  function finishDeleteSuccess(card, data) {
+    if (card) card.remove();
+    updatePhotoCounts(data);
+    showTopFlash(data.message || '已删除照片。', 'success');
+    var grid = document.querySelector('.photo-grid');
+    if (grid && !grid.querySelector('.photo-card')) {
+      var empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = '当前筛选下暂无照片。';
+      grid.replaceWith(empty);
+      var pager = document.querySelector('.pager');
+      if (pager && data.filtered_total === 0) pager.remove();
+    }
+  }
+
+  document.querySelectorAll('form[data-delete-form]').forEach(function (form) {
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (form.dataset.submitting === '1') return;
+      var message = form.getAttribute('data-confirm') || '确定删除这张照片吗？';
+      if (!window.confirm(message)) return;
+      var card = form.closest('.photo-card');
+      var overlay = card ? card.querySelector('.photo-card-overlay') : null;
+      var originallyDisabled = [];
+      if (card) {
+        card.querySelectorAll('button').forEach(function (button) {
+          if (button.disabled) originallyDisabled.push(button);
+          button.disabled = true;
+        });
+      }
+      if (overlay) overlay.hidden = false;
+      setDeleteOverlayText(card, '排队中…');
+      form.dataset.submitting = '1';
+      var requestedPage = Number((form.querySelector('input[name="page"]') || {}).value || 1);
+      var currentFilter = (form.querySelector('input[name="filter"]') || {}).value || 'all';
+
+      function handleDeleteResult(result) {
+        if (!result) return;
+        var data = result.data;
+        if (!data) {
+          resetDeleteState(card, form, overlay, originallyDisabled);
+          showTopFlash('删除失败：服务器返回异常，请稍后重试。', 'error');
+          return;
+        }
+        if (!result.resp.ok || !data.ok) {
+          resetDeleteState(card, form, overlay, originallyDisabled);
+          showTopFlash(data.message || '删除失败，请稍后重试。', 'error');
+          return;
+        }
+        var jobId = data.job_id;
+        if (!jobId) {
+          if (data.page && requestedPage && Number(data.page) !== requestedPage) {
+            var legacyFilter = data.filter || currentFilter;
+            window.location = window.location.pathname + '?filter=' + encodeURIComponent(legacyFilter) + '&page=' + encodeURIComponent(data.page);
+            return;
+          }
+          finishDeleteSuccess(card, data);
+          return;
+        }
+        var pollFailures = 0;
+        function pollDeleteJob() {
+          var statusUrl = "{{ url_for('photo_delete_job', job_id='__JOB__') }}".replace('__JOB__', encodeURIComponent(jobId));
+          fetch(statusUrl, {
+            headers: { 'X-Requested-With': 'fetch' },
+            credentials: 'same-origin'
+          })
+            .then(function (resp) {
+              if (resp.redirected && resp.url.indexOf('/login') !== -1) {
+                window.location = resp.url;
+                return null;
+              }
+              return resp.text().then(function (text) {
+                var data = null;
+                try { data = JSON.parse(text); } catch (err) { data = null; }
+                return { resp: resp, data: data };
+              });
+            })
+            .then(function (result) {
+              if (!result) return;
+              var data = result.data;
+              if (!data) {
+                pollFailures += 1;
+                if (pollFailures <= 3) {
+                  setTimeout(pollDeleteJob, 1000);
+                  return;
+                }
+                resetDeleteState(card, form, overlay, originallyDisabled);
+                showTopFlash('删除状态查询失败，请刷新页面确认删除结果。', 'error');
+                return;
+              }
+              if (data.status === 'done') {
+                if (data.page && requestedPage && Number(data.page) !== requestedPage) {
+                  var targetFilter = data.filter || currentFilter;
+                  window.location = window.location.pathname + '?filter=' + encodeURIComponent(targetFilter) + '&page=' + encodeURIComponent(data.page);
+                  return;
+                }
+                finishDeleteSuccess(card, data);
+                return;
+              }
+              if (data.status === 'failed' || !result.resp.ok || !data.ok) {
+                resetDeleteState(card, form, overlay, originallyDisabled);
+                showTopFlash(data.message || '删除失败，请稍后重试。', 'error');
+                return;
+              }
+              pollFailures = 0;
+              if (data.phase === 'deleting') {
+                setDeleteOverlayText(card, '删除中…');
+              } else if (data.phase === 'waiting_lock') {
+                setDeleteOverlayText(card, '等待同步/备份完成…');
+              } else {
+                setDeleteOverlayText(card, '排队中…');
+              }
+              setTimeout(pollDeleteJob, 700);
+            })
+            .catch(function () {
+              pollFailures += 1;
+              if (pollFailures <= 3) {
+                setTimeout(pollDeleteJob, 1000);
+                return;
+              }
+              resetDeleteState(card, form, overlay, originallyDisabled);
+              showTopFlash('删除状态查询失败，请检查网络后刷新重试。', 'error');
+            });
+        }
+        pollDeleteJob();
+      }
+
+      fetch(form.action, {
+        method: 'POST',
+        body: new FormData(form),
+        headers: { 'X-Requested-With': 'fetch' },
+        credentials: 'same-origin'
+      })
+        .then(function (resp) {
+          if (resp.redirected && resp.url.indexOf('/login') !== -1) {
+            window.location = resp.url;
+            return null;
+          }
+          return resp.text().then(function (text) {
+            var data = null;
+            try { data = JSON.parse(text); } catch (err) { data = null; }
+            return { resp: resp, data: data };
+          });
+        })
+        .then(handleDeleteResult)
+        .catch(function () {
+          resetDeleteState(card, form, overlay, originallyDisabled);
+          showTopFlash('删除失败，请检查网络后重试。', 'error');
+        });
+    });
+  });
+})();
+</script>
 {% endblock %}

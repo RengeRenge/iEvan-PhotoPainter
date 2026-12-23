@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""iEvan PhotoPainter WiFi 特权助手（由 /usr/local/sbin/ievan-wifi 包装脚本以 root 调用）。
+
+用法：
+  ievan-wifi apply      # 按 /opt/photoframe/data/wifi.json 同步 NetworkManager 连接并尝试切换到最优可达网络
+  ievan-wifi auto       # 定时检查：切换最优可达网络；长时间无网络时开启兜底热点；热点期间周期探测并自动恢复
+  ievan-wifi apply-ap   # 应用兜底热点设置（启用/关闭/改名改密）
+  ievan-wifi status     # 输出 JSON 状态（是否处于兜底热点模式等）
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CONFIG_PATH = Path(os.environ.get("IEVAN_WIFI_CONFIG", "/opt/photoframe/data/wifi.json"))
+STATE_PATH = Path(os.environ.get("IEVAN_WIFI_STATE", "/run/ievan-wifi-state.json"))
+NMCLI = os.environ.get("IEVAN_WIFI_NMCLI", "nmcli")
+IFNAME = os.environ.get("IEVAN_WIFI_IFNAME", "wlan0")
+CONN_PREFIX = "ievan-wifi-"
+AP_CONN = "ievan-setup"
+DEFAULT_AP = {
+    "enabled": True,
+    "ssid": "ievan-setup",
+    "password": "20260913",
+    "idle_minutes": 1,
+    "probe_seconds": 180,
+}
+
+
+def nmcli(*args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            [NMCLI, *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(
+            [NMCLI, *args], 127, "", "未找到 nmcli 命令"
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess([NMCLI, *args], 124, "", "nmcli 执行超时")
+
+
+def split_terse(line: str) -> list[str]:
+    fields: list[str] = []
+    buf: list[str] = []
+    escaped = False
+    for ch in line:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == ":":
+            fields.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if escaped:
+        buf.append("\\")
+    fields.append("".join(buf))
+    return fields
+
+
+def load_config() -> tuple[list[dict], dict]:
+    raw: object = None
+    if CONFIG_PATH.is_file():
+        try:
+            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raw = None
+    if isinstance(raw, list):
+        raw_networks: object = raw
+        raw_ap: object = {}
+    elif isinstance(raw, dict):
+        raw_networks = raw.get("networks") or []
+        raw_ap = raw.get("ap") if isinstance(raw.get("ap"), dict) else {}
+    else:
+        raw_networks = []
+        raw_ap = {}
+    networks: list[dict] = []
+    for item in raw_networks if isinstance(raw_networks, list) else []:
+        if not isinstance(item, dict):
+            continue
+        ssid = str(item.get("ssid") or "")
+        if not ssid:
+            continue
+        try:
+            net_id = int(item.get("id"))
+            priority = int(item.get("priority") or 0)
+        except (TypeError, ValueError):
+            continue
+        networks.append(
+            {
+                "id": net_id,
+                "ssid": ssid,
+                "password": str(item.get("password") or ""),
+                "priority": priority,
+                "hidden": bool(item.get("hidden")),
+            }
+        )
+    ap = dict(DEFAULT_AP)
+    if isinstance(raw_ap, dict):
+        ap["enabled"] = bool(raw_ap.get("enabled", DEFAULT_AP["enabled"]))
+        ap["ssid"] = str(raw_ap.get("ssid") or DEFAULT_AP["ssid"]).strip() or DEFAULT_AP["ssid"]
+        if "password" in raw_ap:
+            ap["password"] = str(raw_ap.get("password") or "")
+        try:
+            ap["idle_minutes"] = max(1, int(raw_ap.get("idle_minutes", DEFAULT_AP["idle_minutes"])))
+        except (TypeError, ValueError):
+            ap["idle_minutes"] = DEFAULT_AP["idle_minutes"]
+        try:
+            ap["probe_seconds"] = max(30, int(raw_ap.get("probe_seconds", DEFAULT_AP["probe_seconds"])))
+        except (TypeError, ValueError):
+            ap["probe_seconds"] = DEFAULT_AP["probe_seconds"]
+    return networks, ap
+
+
+def load_networks() -> list[dict]:
+    return load_config()[0]
+
+
+def ap_usable(ap: dict) -> bool:
+    password = str(ap.get("password") or "")
+    return bool(ap.get("enabled")) and bool(ap.get("ssid")) and 8 <= len(password) <= 63
+
+
+def load_state() -> dict:
+    default = {"mode": "client", "last_seen": None, "last_probe": 0}
+    if not STATE_PATH.is_file():
+        return default
+    try:
+        raw = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default
+    if not isinstance(raw, dict):
+        return default
+    state = dict(default)
+    for key in default:
+        if key in raw:
+            state[key] = raw[key]
+    return state
+
+
+def save_state(state: dict) -> None:
+    try:
+        STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_PATH.with_name(STATE_PATH.name + ".tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, STATE_PATH)
+    except OSError:
+        pass
+
+
+def connection_name(net: dict) -> str:
+    return f"{CONN_PREFIX}{net['id']}"
+
+
+def connection_names() -> set[str]:
+    proc = nmcli("-t", "-f", "NAME,TYPE", "connection", "show")
+    names: set[str] = set()
+    for line in proc.stdout.splitlines():
+        parts = split_terse(line)
+        if len(parts) >= 2 and parts[0]:
+            names.add(parts[0])
+    return names
+
+
+def active_connection_names() -> set[str]:
+    proc = nmcli("-t", "-f", "NAME", "connection", "show", "--active")
+    names: set[str] = set()
+    for line in proc.stdout.splitlines():
+        parts = split_terse(line)
+        if parts and parts[0]:
+            names.add(parts[0])
+    return names
+
+
+def hotspot_active() -> bool:
+    return AP_CONN in active_connection_names()
+
+
+def managed_connections() -> list[str]:
+    proc = nmcli("-t", "-f", "NAME,TYPE", "connection", "show")
+    names: list[str] = []
+    for line in proc.stdout.splitlines():
+        parts = split_terse(line)
+        if len(parts) < 2:
+            continue
+        name, ctype = parts[0], parts[1]
+        if name.startswith(CONN_PREFIX) and ctype in ("802-11-wireless", "wifi"):
+            names.append(name)
+    return names
+
+
+def apply_settings(net: dict, existing_names: set[str]) -> tuple[bool, str]:
+    name = connection_name(net)
+    props = [
+        "connection.autoconnect", "yes",
+        "connection.autoconnect-priority", str(net["priority"]),
+        "802-11-wireless.ssid", net["ssid"],
+        "802-11-wireless.hidden", "yes" if net["hidden"] else "no",
+        "802-11-wireless.mode", "infrastructure",
+    ]
+    if net["password"]:
+        props.extend(["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", net["password"]])
+    else:
+        props.extend(["wifi-sec.key-mgmt", "none"])
+    if name in existing_names:
+        proc = nmcli("connection", "modify", name, *props)
+    else:
+        proc = nmcli(
+            "connection", "add", "type", "wifi", "ifname", IFNAME,
+            "con-name", name, "ssid", net["ssid"], *props,
+        )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip() or f"nmcli 退出码 {proc.returncode}"
+        return False, err
+    return True, ""
+
+
+def active_ssid() -> str | None:
+    proc = nmcli("-t", "-f", "ACTIVE,SSID", "device", "wifi", "list", "--rescan", "no")
+    for line in proc.stdout.splitlines():
+        parts = split_terse(line)
+        if len(parts) >= 2 and parts[0] == "yes":
+            return parts[1] or None
+    return None
+
+
+def scan_signals(rescan: str = "auto") -> dict[str, int]:
+    proc = nmcli("-t", "-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", rescan)
+    signals: dict[str, int] = {}
+    for line in proc.stdout.splitlines():
+        parts = split_terse(line)
+        if len(parts) < 2:
+            continue
+        ssid = parts[0]
+        if not ssid:
+            continue
+        try:
+            signal = int(parts[1])
+        except ValueError:
+            signal = 0
+        if signal > signals.get(ssid, -1):
+            signals[ssid] = signal
+    return signals
+
+
+def stop_hotspot() -> None:
+    if AP_CONN in connection_names():
+        nmcli("connection", "down", AP_CONN, timeout=20)
+        nmcli("connection", "delete", AP_CONN, timeout=20)
+
+
+def start_hotspot(ap: dict) -> tuple[bool, str]:
+    stop_hotspot()
+    nmcli("device", "disconnect", IFNAME, timeout=20)
+    proc = nmcli(
+        "device", "wifi", "hotspot",
+        "ifname", IFNAME,
+        "con-name", AP_CONN,
+        "ssid", str(ap["ssid"]),
+        "password", str(ap["password"]),
+        timeout=45,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip() or f"nmcli 退出码 {proc.returncode}"
+        return False, err
+    return True, ""
+
+
+def connect_best_configured(networks: list[dict], rescan: str = "yes", quiet: bool = False) -> str | None:
+    if not networks:
+        return None
+    signals = scan_signals(rescan)
+    by_ssid: dict[str, dict] = {}
+    for net in networks:
+        prev = by_ssid.get(net["ssid"])
+        if prev is None or net["priority"] > prev["priority"]:
+            by_ssid[net["ssid"]] = net
+    candidates = [net for ssid, net in by_ssid.items() if ssid in signals]
+    if not candidates:
+        return None
+    existing_names = connection_names()
+    for net in sorted(
+        candidates,
+        key=lambda n: (-n["priority"], -signals.get(n["ssid"], -1), n["id"]),
+    ):
+        name = connection_name(net)
+        if name not in existing_names:
+            ok, err = apply_settings(net, existing_names)
+            if not ok:
+                if not quiet:
+                    print(f"创建连接 {net['ssid']} 失败：{err}", file=sys.stderr)
+                continue
+            existing_names.add(name)
+        proc = nmcli("connection", "up", name, timeout=45)
+        if proc.returncode == 0:
+            return net["ssid"]
+        if not quiet:
+            err = (proc.stderr or proc.stdout or "").strip() or "连接失败"
+            print(f"连接 {net['ssid']} 失败：{err}", file=sys.stderr)
+    return None
+
+
+def switch_best(networks: list[dict], signals: dict[str, int], current: str | None, quiet: bool = False) -> int:
+    by_ssid: dict[str, dict] = {}
+    for net in networks:
+        prev = by_ssid.get(net["ssid"])
+        if prev is None or net["priority"] > prev["priority"]:
+            by_ssid[net["ssid"]] = net
+    current_net = by_ssid.get(current) if current else None
+    candidates = [
+        net
+        for ssid, net in by_ssid.items()
+        if ssid in signals or (current is not None and ssid == current)
+    ]
+    if not candidates:
+        if not quiet:
+            print("当前没有可达的已配置 WiFi，保持现状")
+        return 0
+    best = sorted(
+        candidates,
+        key=lambda n: (-n["priority"], -signals.get(n["ssid"], -1), n["id"]),
+    )[0]
+    if current and best["ssid"] == current:
+        if not quiet:
+            print(f"当前已连接最优 WiFi：{current}")
+        return 0
+    if current_net is not None and best["priority"] <= current_net["priority"]:
+        if not quiet:
+            print(f"当前 WiFi {current} 优先级不低于可达的 {best['ssid']}，保持连接")
+        return 0
+    proc = nmcli("connection", "up", connection_name(best), timeout=45)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip() or "连接失败"
+        print(f"切换到 {best['ssid']} 失败：{err}", file=sys.stderr)
+        return 1
+    print(f"已切换到 WiFi：{best['ssid']}（优先级 {best['priority']}）")
+    return 0
+
+
+def auto(rescan: str = "auto", quiet: bool = False) -> int:
+    networks, ap = load_config()
+    now = time.time()
+    state = load_state()
+    ap_enabled = ap_usable(ap)
+
+    # 当前处于兜底热点模式
+    if hotspot_active():
+        if not ap_enabled:
+            stop_hotspot()
+            state.update(mode="client", last_seen=now, last_probe=0)
+            save_state(state)
+            if not quiet:
+                print("兜底热点已关闭")
+            return 0
+        last_probe = float(state.get("last_probe") or 0)
+        if now - last_probe < ap["probe_seconds"]:
+            state["mode"] = "ap"
+            save_state(state)
+            return 0
+        # 短暂关闭热点，探测已配置 WiFi 是否恢复可达
+        stop_hotspot()
+        ssid = connect_best_configured(networks, rescan="yes", quiet=quiet)
+        if ssid:
+            state.update(mode="client", last_seen=now, last_probe=now)
+            save_state(state)
+            if not quiet:
+                print(f"已恢复连接到 WiFi：{ssid}，兜底热点已关闭")
+            return 0
+        ok, err = start_hotspot(ap)
+        state.update(mode="ap", last_probe=now)
+        save_state(state)
+        if not ok:
+            if not quiet:
+                print(f"重新开启兜底热点失败：{err}", file=sys.stderr)
+            return 1
+        if not quiet:
+            print("未发现可达的已配置 WiFi，继续开启兜底热点")
+        return 0
+
+    current = active_ssid()
+    if current:
+        state["last_seen"] = now
+        state["mode"] = "client"
+    signals = scan_signals(rescan) if networks else {}
+    by_ssid: dict[str, dict] = {}
+    for net in networks:
+        prev = by_ssid.get(net["ssid"])
+        if prev is None or net["priority"] > prev["priority"]:
+            by_ssid[net["ssid"]] = net
+    reachable = [
+        ssid
+        for ssid in by_ssid
+        if ssid in signals or (current is not None and ssid == current)
+    ]
+    if reachable:
+        state["last_seen"] = now
+        state["mode"] = "client"
+        save_state(state)
+        return switch_best(networks, signals, current, quiet)
+
+    # 没有任何已配置 WiFi 可达
+    if current:
+        save_state(state)
+        if not quiet:
+            print(f"当前连接 {current} 不在已配置列表中，保持现状")
+        return 0
+    if state.get("last_seen") is None:
+        state["last_seen"] = now
+    try:
+        last_seen = float(state["last_seen"])
+    except (TypeError, ValueError):
+        last_seen = now
+        state["last_seen"] = now
+    if ap_enabled and now - last_seen >= ap["idle_minutes"] * 60:
+        ok, err = start_hotspot(ap)
+        state.update(mode="ap", last_probe=now)
+        save_state(state)
+        if not ok:
+            if not quiet:
+                print(f"开启兜底热点失败：{err}", file=sys.stderr)
+            return 1
+        if not quiet:
+            print(f"连续 {ap['idle_minutes']} 分钟未发现已配置 WiFi，已开启兜底热点：{ap['ssid']}")
+        return 0
+    save_state(state)
+    if not quiet:
+        print("当前没有可达的已配置 WiFi，保持现状")
+    return 0
+
+
+def apply() -> int:
+    networks, ap = load_config()
+    was_ap = hotspot_active()
+    if was_ap:
+        stop_hotspot()
+    existing_names = connection_names()
+    desired_names: set[str] = set()
+    errors: list[str] = []
+    for net in networks:
+        ok, err = apply_settings(net, existing_names)
+        if ok:
+            desired_names.add(connection_name(net))
+        else:
+            errors.append(f"{net['ssid']}: {err}")
+    for name in managed_connections():
+        if name not in desired_names:
+            nmcli("connection", "delete", name)
+    if errors:
+        print("部分 WiFi 配置应用失败：" + "；".join(errors), file=sys.stderr)
+        if ap_usable(ap) and not active_ssid():
+            start_hotspot(ap)
+            state = load_state()
+            state.update(mode="ap", last_probe=time.time())
+            save_state(state)
+        return 1
+    print(f"已应用 {len(networks)} 个 WiFi 配置")
+    result = auto(rescan="yes")
+    current = active_ssid()
+    if ap_usable(ap) and not current:
+        # 配置已应用但未能连上任何已配置 WiFi：立即开启兜底热点，避免失联
+        ok, err = start_hotspot(ap)
+        state = load_state()
+        state.update(mode="ap", last_probe=time.time())
+        if state.get("last_seen") is None:
+            state["last_seen"] = time.time()
+        save_state(state)
+        if not ok:
+            print(f"开启兜底热点失败：{err}", file=sys.stderr)
+            return 1
+        print(f"未能连接已配置 WiFi，已开启兜底热点：{ap['ssid']}")
+        return 0
+    return result
+
+
+def apply_ap() -> int:
+    _networks, ap = load_config()
+    ap_enabled = ap_usable(ap)
+    if hotspot_active():
+        if not ap_enabled:
+            stop_hotspot()
+            state = load_state()
+            state.update(mode="client", last_seen=time.time(), last_probe=0)
+            save_state(state)
+            print("兜底热点已关闭")
+            return 0
+        ok, err = start_hotspot(ap)
+        state = load_state()
+        state.update(mode="ap", last_probe=time.time())
+        save_state(state)
+        if not ok:
+            print(f"重启兜底热点失败：{err}", file=sys.stderr)
+            return 1
+        print(f"兜底热点设置已更新：{ap['ssid']}")
+        return 0
+    if not ap_enabled:
+        print("兜底热点已关闭（当前未开启）")
+        return 0
+    print("兜底热点设置已保存，将在需要时自动开启")
+    return 0
+
+
+def get_status() -> dict:
+    _networks, ap = load_config()
+    state = load_state()
+    ap_active = hotspot_active()
+    current = None if ap_active else active_ssid()
+    return {
+        "mode": "ap" if ap_active else "client",
+        "ap_active": ap_active,
+        "ap_ssid": ap["ssid"] if ap_active else None,
+        "ap_enabled": ap_usable(ap),
+        "active_ssid": current,
+        "last_seen": state.get("last_seen"),
+    }
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2 or argv[1] not in ("apply", "auto", "apply-ap", "status"):
+        print("用法: ievan-wifi {apply|auto|apply-ap|status}", file=sys.stderr)
+        return 2
+    command = argv[1]
+    if command == "apply":
+        return apply()
+    if command == "apply-ap":
+        return apply_ap()
+    if command == "status":
+        print(json.dumps(get_status(), ensure_ascii=False))
+        return 0
+    return auto()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

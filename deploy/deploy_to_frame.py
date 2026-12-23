@@ -57,6 +57,9 @@ def build_code_tarball(dest: Path) -> Path:
     with tarfile.open(dest, "w:gz") as tar:
         tar.add(REPO_ROOT / "photoframe", arcname="photoframe", filter=_filter)
         tar.add(REPO_ROOT / "pyproject.toml", arcname="pyproject.toml")
+        helper = REPO_ROOT / "deploy" / "ievan-wifi"
+        if helper.is_file():
+            tar.add(helper, arcname="ievan-wifi", filter=_filter)
     return dest
 
 
@@ -320,7 +323,8 @@ def main() -> int:
         log("代码包已上传")
         code, out, err = ssh.run(
             "tar -xzf /tmp/pf.tgz -C /opt/photoframe && "
-            "ls /opt/photoframe/photoframe/web.py /opt/photoframe/photoframe/system_info.py",
+            "chmod 755 /opt/photoframe/ievan-wifi 2>/dev/null || true; "
+            "ls /opt/photoframe/photoframe/web.py /opt/photoframe/photoframe/system_info.py /opt/photoframe/ievan-wifi",
             timeout=120,
         )
         log(f"解压代码：code={code} {out.strip()} {err.strip()[:200]}")

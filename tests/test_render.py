@@ -3,17 +3,23 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw
 
 from photoframe.config import FRAME_HEIGHT, FRAME_WIDTH
 from photoframe.palette import BLUE, E6_COLORS, E6_NAMES, GREEN, RED, WHITE
 from photoframe.render import (
+    OverlayOptions,
     RenderError,
     RenderParams,
     cache_key,
+    choose_overlay_layout,
     crop_fill,
     floyd_steinberg,
+    format_watermark_text,
     load_image,
+    normalize_date_format,
+    normalize_manual_time,
+    read_exif_info,
     render_image,
     validate_bmp,
     write_bmp,
@@ -205,6 +211,204 @@ class ParamAndCacheTest(unittest.TestCase):
         self.assertEqual(n.zoom, 1.235)
         self.assertEqual(n.center_x, 0.5)
         self.assertEqual(n.center_y, 0.5)
+
+
+class ExifOverlayTest(unittest.TestCase):
+    def _save_with_exif(self, path: Path, *, time_text: str = "2026:12:23 10:30:00") -> None:
+        exif = Image.Exif()
+        exif[0x0132] = time_text
+        Image.new("RGB", (800, 480), (255, 255, 255)).save(path, format="JPEG", exif=exif)
+
+    def test_read_exif_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "exif.jpg"
+            self._save_with_exif(path)
+            info = read_exif_info(path)
+            self.assertEqual(info.taken_at, "2026-12-23 10:30")
+            self.assertEqual(info.overlay_lines(), ["2026-12-23 10:30"])
+
+    def test_render_without_exif_or_disabled_has_no_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "plain.jpg"
+            Image.new("RGB", (800, 480), (255, 255, 255)).save(plain, format="JPEG")
+            self.assertEqual(read_exif_info(plain).overlay_lines(), [])
+            disabled = render_image(plain, RenderParams(), OverlayOptions(False))
+            self.assertEqual(used_colors(disabled), {WHITE})
+
+    def test_auto_position_and_black_white_color(self):
+        white = Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (255, 255, 255))
+        self.assertEqual(choose_overlay_layout(white, "2026-12-23 10:30")[1], "black")
+        dark = Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (0, 0, 0))
+        self.assertEqual(choose_overlay_layout(dark, "2026-12-23 10:30")[1], "white")
+
+        # 右下、右上、左下放高噪声/复杂纹理，左上保持干净纯白 → 自动选择左上角 + 黑字
+        busy = white.copy()
+        pattern = np.indices((FRAME_HEIGHT, FRAME_WIDTH)).sum(axis=0) % 2 * 255
+        checker = Image.fromarray(np.stack([pattern] * 3, axis=-1).astype(np.uint8), "RGB")
+        busy.paste(checker.crop((400, 0, 800, 480)), (400, 0))
+        busy.paste(checker.crop((0, 240, 400, 480)), (0, 240))
+        position, color = choose_overlay_layout(busy, "2026-12-23 10:30")
+        self.assertEqual(position, "top-left")
+        self.assertEqual(color, "black")
+
+    def test_auto_position_avoids_colored_subject(self):
+        white = Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (255, 255, 255))
+        subject = white.copy()
+        # 右下角有高饱和红色主体（带边缘），自动布局应避开它
+        ImageDraw.Draw(subject).rectangle((540, 400, 790, 470), fill=(230, 20, 20))
+        position, color = choose_overlay_layout(subject, "2026-12-23 10:30")
+        self.assertNotEqual(position, "bottom-right")
+        self.assertEqual(color, "black")
+
+    def test_custom_position_and_auto_color(self):
+        white = Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (255, 255, 255))
+        self.assertEqual(
+            choose_overlay_layout(white, "2026-12-23 10:30", "top-left"), ("top-left", "black")
+        )
+        dark = Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (0, 0, 0))
+        self.assertEqual(
+            choose_overlay_layout(dark, "2026-12-23 10:30", "bottom-left"),
+            ("bottom-left", "white"),
+        )
+
+    def test_overlay_render_and_cache_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "exif.jpg"
+            self._save_with_exif(path)
+            base = render_image(path, RenderParams())
+            with_overlay = render_image(path, RenderParams(), OverlayOptions(True))
+            self.assertEqual(base.size, (FRAME_WIDTH, FRAME_HEIGHT))
+            self.assertEqual(used_colors(with_overlay), {WHITE, (0, 0, 0)})
+            diff = ImageChops.difference(base, with_overlay).convert("L")
+            self.assertIsNotNone(diff.getbbox())
+            ys, xs = np.where(np.asarray(diff) > 0)
+            # 纯白画面四角评分相同，按候选顺序默认选右下角
+            self.assertGreater(xs.min(), FRAME_WIDTH // 2)
+            self.assertGreater(ys.min(), FRAME_HEIGHT // 2)
+
+            self.assertNotEqual(
+                cache_key("abc", RenderParams(), overlay=OverlayOptions(True)),
+                cache_key("abc", RenderParams()),
+            )
+            self.assertNotEqual(
+                cache_key("abc", RenderParams(), overlay=OverlayOptions(True)),
+                cache_key("abc", RenderParams(), overlay=OverlayOptions(False)),
+            )
+            self.assertNotEqual(
+                cache_key("abc", RenderParams(), overlay=OverlayOptions(True, "auto")),
+                cache_key("abc", RenderParams(), overlay=OverlayOptions(True, "top-left")),
+            )
+            self.assertNotEqual(
+                cache_key("abc", RenderParams(), overlay=OverlayOptions(True, "auto", False)),
+                cache_key("abc", RenderParams(), overlay=OverlayOptions(True, "auto", True)),
+            )
+            # 选择不展示时与未开启水印使用同一无叠加缓存
+            none_overlay = render_image(path, RenderParams(), OverlayOptions(True, "none"))
+            diff_none = ImageChops.difference(base, none_overlay).convert("L")
+            self.assertIsNone(diff_none.getbbox())
+            self.assertEqual(
+                cache_key("abc", RenderParams(), overlay=OverlayOptions(True, "none")),
+                cache_key("abc", RenderParams()),
+            )
+
+    def test_manual_time_fallback_and_cache_key(self):
+        self.assertEqual(normalize_manual_time("2026-01-02T03:04"), "2026-01-02 03:04")
+        self.assertEqual(normalize_manual_time("2026-01-02 03:04:05"), "2026-01-02 03:04")
+        self.assertEqual(normalize_manual_time("2026-01-02"), "2026-01-02")
+        self.assertEqual(normalize_manual_time("bad"), "")
+        self.assertEqual(
+            format_watermark_text("2026-12-23 10:30", "YYYY-MM-DD HH:mm"),
+            "2026-12-23 10:30",
+        )
+        self.assertEqual(
+            format_watermark_text("2026-12-23 10:30", "YYYY年MM月DD日"),
+            "2026年12月23日",
+        )
+        self.assertEqual(
+            format_watermark_text("2026-12-23 10:30", "YYYY/MM/DD HH:mm"),
+            "2026/12/23 10:30",
+        )
+        self.assertEqual(
+            format_watermark_text("2026-12-23", "YYYY.MM.DD HH:mm"),
+            "2026.12.23",
+        )
+        self.assertEqual(
+            format_watermark_text("2026-12-23 10:30", "YYYY.MM.DD"),
+            "2026.12.23",
+        )
+        self.assertEqual(normalize_date_format("bad"), "YYYY-MM-DD HH:mm")
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "plain.jpg"
+            Image.new("RGB", (800, 480), (255, 255, 255)).save(plain, format="JPEG")
+            manual = render_image(
+                plain, RenderParams(), OverlayOptions(True, manual_time="2026-01-02T03:04")
+            )
+            self.assertEqual(used_colors(manual), {WHITE, (0, 0, 0)})
+            date_only = render_image(
+                plain,
+                RenderParams(),
+                OverlayOptions(
+                    True, manual_time="2026-01-02", date_format="YYYY年MM月DD日"
+                ),
+            )
+            self.assertEqual(used_colors(date_only), {WHITE, (0, 0, 0)})
+            self.assertNotEqual(
+                cache_key("abc", RenderParams(), overlay=OverlayOptions(True)),
+                cache_key(
+                    "abc",
+                    RenderParams(),
+                    overlay=OverlayOptions(True, date_format="YYYY年MM月DD日"),
+                ),
+            )
+            self.assertNotEqual(
+                cache_key("abc", RenderParams(), overlay=OverlayOptions(True)),
+                cache_key(
+                    "abc", RenderParams(), overlay=OverlayOptions(True, manual_time="2026-01-02 03:04")
+                ),
+            )
+            self.assertNotEqual(
+                cache_key(
+                    "abc", RenderParams(), overlay=OverlayOptions(True, manual_time="2026-01-02 03:04")
+                ),
+                cache_key(
+                    "abc", RenderParams(), overlay=OverlayOptions(True, manual_time="2026-05-06 07:08")
+                ),
+            )
+            # 有 EXIF 时仍优先使用 EXIF 拍摄时间，手动时间不覆盖
+            with_exif = Path(tmp) / "exif.jpg"
+            self._save_with_exif(with_exif)
+            exif_only = render_image(with_exif, RenderParams(), OverlayOptions(True))
+            both = render_image(
+                with_exif,
+                RenderParams(),
+                OverlayOptions(True, manual_time="2020-01-01 00:00"),
+            )
+            diff = ImageChops.difference(exif_only, both).convert("L")
+            self.assertIsNone(diff.getbbox())
+
+    def test_vertical_overlay_keeps_text_horizontal_in_view(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "exif.jpg"
+            self._save_with_exif(path)
+            base = render_image(path, RenderParams())
+            vertical = render_image(
+                path, RenderParams(), OverlayOptions(True, "bottom-right", True)
+            )
+            # 竖放观看方向 = 画布逆时针旋转 90°（480×800）；文字应在观看方向的右下角水平显示
+            diff_view = ImageChops.difference(
+                base.rotate(90, expand=True), vertical.rotate(90, expand=True)
+            ).convert("L")
+            self.assertIsNotNone(diff_view.getbbox())
+            ys, xs = np.where(np.asarray(diff_view) > 0)
+            self.assertEqual(vertical.rotate(90, expand=True).size, (FRAME_HEIGHT, FRAME_WIDTH))
+            self.assertGreater(xs.min(), FRAME_HEIGHT // 2)
+            self.assertGreater(ys.min(), FRAME_WIDTH // 2)
+            # 文字在画布坐标中已旋转 90°：差异区域应是竖向细长（高度明显大于宽度）
+            diff_canvas = np.asarray(
+                ImageChops.difference(base, vertical).convert("L")
+            )
+            cys, cxs = np.where(diff_canvas > 0)
+            self.assertGreater(cys.max() - cys.min(), cxs.max() - cxs.min())
 
 
 class OutputTest(unittest.TestCase):

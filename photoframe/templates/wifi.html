@@ -1,0 +1,349 @@
+{% extends "base.html" %}
+{% block title %}WiFi - iEvan PhotoPainter{% endblock %}
+{% block content %}
+<style>
+  .wifi-item {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 8px;
+    background: var(--surface);
+  }
+  .wifi-item summary {
+    cursor: pointer;
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    list-style: none;
+  }
+  .wifi-item summary::-webkit-details-marker { display: none; }
+  .wifi-item summary::before { content: '▸'; color: var(--muted); font-size: 12px; }
+  .wifi-item[open] summary::before { content: '▾'; }
+  .wifi-item .wifi-ssid { font-weight: 600; }
+  .wifi-item .wifi-body { padding: 4px 12px 12px; border-top: 1px solid var(--border); }
+  /* 与同表单输入框保持相同高度 */
+  .grid input[type="text"],
+  .grid input[type="password"],
+  .grid input[type="number"] { height: 42px; }
+  /* 隐藏网络勾选卡片 */
+  .check-field {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    align-self: end;
+    height: 42px;
+    margin-bottom: 12px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    font-weight: 400;
+    font-size: 14px;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 0.15s, border-color 0.15s;
+  }
+  .check-field:hover { background: var(--muted-bg); }
+  .check-field input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    border: 1.5px solid #9ca3af;
+    border-radius: 5px;
+    background: var(--surface);
+    cursor: pointer;
+    transition: background-color 0.15s, border-color 0.15s;
+  }
+  .check-field input[type="checkbox"]::before {
+    content: '';
+    width: 10px;
+    height: 10px;
+    transform: scale(0);
+    transition: transform 0.12s ease-in-out;
+    clip-path: polygon(14% 44%, 0 65%, 44% 100%, 100% 16%, 84% 0%, 44% 66%);
+    background: #ffffff;
+  }
+  .check-field input[type="checkbox"]:checked {
+    background: var(--brand);
+    border-color: var(--brand);
+  }
+  .check-field input[type="checkbox"]:checked::before { transform: scale(1); }
+  .check-field input[type="checkbox"]:focus-visible {
+    outline: 2px solid rgba(31, 136, 61, 0.35);
+    outline-offset: 2px;
+  }
+  .check-field .check-hint {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+  /* 操作按钮统一高度、宽度与字重 */
+  .wifi-actions button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 124px;
+    height: 38px;
+    padding: 0 16px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  /* 兜底热点启用开关行 */
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 16px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+  }
+  .switch-title { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
+  .switch-row .muted { margin: 0; font-size: 12px; }
+  .switch {
+    position: relative;
+    display: inline-block;
+    flex: none;
+    width: 42px;
+    height: 24px;
+    margin: 0;
+    cursor: pointer;
+  }
+  .switch input {
+    position: absolute;
+    width: 0;
+    height: 0;
+    opacity: 0;
+  }
+  .switch-slider {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: #c9d1d9;
+    transition: background-color 0.18s;
+  }
+  .switch-slider::before {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 0.18s;
+  }
+  .switch input:checked + .switch-slider { background: var(--brand); }
+  .switch input:checked + .switch-slider::before { transform: translateX(18px); }
+  .switch input:focus-visible + .switch-slider {
+    outline: 2px solid rgba(31, 136, 61, 0.35);
+    outline-offset: 2px;
+  }
+  /* 附近 WiFi 列表：按列对齐 SSID、信号、当前标记和按钮 */
+  .nearby-list { list-style: none; padding: 0; margin: 0; }
+  .nearby-list li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 180px 48px 56px;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  .nearby-list li:last-child { border-bottom: none; }
+  .nearby-list .nearby-ssid { min-width: 0; overflow-wrap: anywhere; }
+  .nearby-list .nearby-meta { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .nearby-list .nearby-current { display: flex; justify-content: center; }
+  .nearby-list button { width: 56px; padding: 4px 0; text-align: center; }
+  @media (max-width: 620px) {
+    .nearby-list li {
+      grid-template-columns: minmax(0, 1fr) 56px;
+      grid-template-areas: "ssid action" "meta current";
+      row-gap: 2px;
+    }
+    .nearby-list .nearby-ssid { grid-area: ssid; }
+    .nearby-list .nearby-meta { grid-area: meta; }
+    .nearby-list .nearby-current { grid-area: current; justify-content: flex-start; }
+    .nearby-list button { grid-area: action; }
+  }
+</style>
+<h1>WiFi</h1>
+
+<section class="card">
+  <h2>当前状态</h2>
+  <dl class="kv">
+    <dt>当前连接</dt>
+    <dd>{% if ap_active %}<span class="badge badge-warn">兜底热点：{{ hotspot_ssid }}</span>{% elif status.active_ssid %}<span class="badge badge-ok">{{ status.active_ssid }}</span>{% else %}<span class="badge badge-muted">未连接</span>{% endif %}</dd>
+    <dt>WiFi 助手</dt>
+    <dd>{% if helper_ready %}<span class="badge badge-ok">已就绪</span>{% else %}<span class="badge badge-warn">未安装</span> <span class="muted">请在电脑上运行 deploy/setup_wifi_helper.py 完成一次性安装</span>{% endif %}</dd>
+    {% if last_apply %}
+    <dt>上次应用</dt>
+    <dd>
+      {% if last_apply.ok %}<span class="badge badge-ok">成功</span>{% else %}<span class="badge badge-danger">失败</span>{% endif %}
+      {{ last_apply.message }}
+      <span class="muted">（{{ last_apply.at }}）</span>
+    </dd>
+    {% endif %}
+    {% if status.error %}
+    <dt>扫描</dt>
+    <dd class="error-text">{{ status.error }}</dd>
+    {% endif %}
+  </dl>
+  {% if ap_active %}
+  <div class="flash flash-warning" style="margin-top:10px">
+    当前为兜底热点模式（热点：{{ hotspot_ssid }}）：单网卡无法扫描附近 WiFi，请手动填写 SSID 和密码；手机连接该热点后访问 http://10.42.0.1:8080。保存 WiFi 后会自动切回 WiFi 模式并关闭热点；热点期间每约 3 分钟会自动探测一次，发现可达 WiFi 也会自动恢复。
+  </div>
+  {% endif %}
+  <p class="muted">优先级数字越大越优先；新增、编辑、删除 WiFi 后会自动应用并尝试切换，平时相框也每隔约 1 分钟自动检查并切换到优先级最高且可达的已录入网络。</p>
+</section>
+
+<section class="card">
+  <h2>兜底热点</h2>
+  <p class="muted">连续等待时间内连不上任何已录入 WiFi 时，相框会自动开启热点供手机连接后台配置 WiFi；保存 WiFi 后自动切回；热点期间每约 3 分钟短暂关闭热点探测一次，发现已录入 WiFi 可达时自动恢复连接并关闭热点。热点模式下无法扫描附近 WiFi，需手动填写 SSID。</p>
+  <form method="post" action="{{ url_for('wifi_ap') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="switch-row">
+      <div>
+        <div class="switch-title">启用兜底热点</div>
+        <div class="muted">关闭后断网时不会自动开启热点，其他 WiFi 设置仍可正常保存。</div>
+      </div>
+      <label class="switch" title="启用/关闭兜底热点">
+        <input type="checkbox" name="enabled" value="1" aria-label="启用兜底热点" {{ 'checked' if ap.enabled else '' }}>
+        <span class="switch-slider" aria-hidden="true"></span>
+      </label>
+    </div>
+    <div class="grid">
+      <label>热点名称（SSID）
+        <input type="text" name="ssid" value="{{ ap.ssid }}" maxlength="32" required autocomplete="off">
+      </label>
+      <label>热点密码（留空保持不变）
+        <input type="password" name="password" placeholder="{{ '已设置，留空保持不变' if ap_has_password else '至少 8 位' }}" autocomplete="new-password">
+      </label>
+      <label>等待时间（分钟，1–120）
+        <input type="number" name="idle_minutes" min="1" max="120" value="{{ ap.idle_minutes }}">
+      </label>
+    </div>
+    <div class="actions wifi-actions" style="margin-top:10px">
+      <button type="submit" class="primary">保存热点设置</button>
+    </div>
+  </form>
+  {% if ap_last_apply %}
+  <p class="muted" style="margin-top:8px">
+    上次应用：{% if ap_last_apply.ok %}<span class="badge badge-ok">成功</span>{% else %}<span class="badge badge-danger">失败</span>{% endif %}
+    {{ ap_last_apply.message }}（{{ ap_last_apply.at }}）
+  </p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>添加 WiFi</h2>
+  <form method="post" action="{{ url_for('wifi_add') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="grid">
+      <label>名称（SSID）
+        <input type="text" id="add-ssid" name="ssid" maxlength="32" required autocomplete="off">
+      </label>
+      <label>密码
+        <input type="password" name="password" placeholder="开放网络留空" autocomplete="new-password">
+      </label>
+      <label>优先级（0–999，越大越优先）
+        <input type="number" name="priority" min="0" max="999" value="10">
+      </label>
+      <label class="check-field" title="路由器关闭了 SSID 广播时需要勾选">
+        <input type="checkbox" name="hidden" value="1">
+        <span>隐藏网络</span>
+        <span class="check-hint">不广播 SSID</span>
+      </label>
+    </div>
+    <div class="actions wifi-actions" style="margin-top:10px">
+      <button type="submit" class="primary">添加 WiFi</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>已录入的 WiFi（{{ networks|length }}）</h2>
+  {% if networks %}
+    {% for net in networks %}
+    <details class="wifi-item">
+      <summary>
+        <span class="wifi-ssid">{{ net.ssid }}</span>
+        <span class="badge badge-muted">优先级 {{ net.priority }}</span>
+        {% if net.hidden %}<span class="badge badge-warn">隐藏</span>{% endif %}
+        {% if net.ssid == status.active_ssid %}<span class="badge badge-ok">当前</span>{% endif %}
+      </summary>
+      <div class="wifi-body">
+        <form method="post" action="{{ url_for('wifi_update', network_id=net.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="grid">
+            <label>名称（SSID）
+              <input type="text" name="ssid" value="{{ net.ssid }}" maxlength="32" required autocomplete="off">
+            </label>
+            <label>密码（留空保持不变）
+              <input type="password" name="password" placeholder="留空保持不变" autocomplete="new-password">
+            </label>
+            <label>优先级（0–999）
+              <input type="number" name="priority" min="0" max="999" value="{{ net.priority }}">
+            </label>
+            <label class="check-field" title="路由器关闭了 SSID 广播时需要勾选">
+              <input type="checkbox" name="hidden" value="1" {{ 'checked' if net.hidden else '' }}>
+              <span>隐藏网络</span>
+              <span class="check-hint">不广播 SSID</span>
+            </label>
+          </div>
+          <div class="actions wifi-actions" style="margin-top:10px">
+            <button type="submit" class="primary">保存</button>
+            <button type="submit" class="danger" form="wifi-delete-{{ net.id }}">删除</button>
+          </div>
+        </form>
+        <form id="wifi-delete-{{ net.id }}" method="post" action="{{ url_for('wifi_delete', network_id=net.id) }}" onsubmit="return confirm('确定删除该 WiFi 吗？');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        </form>
+      </div>
+    </details>
+    {% endfor %}
+  {% else %}
+    <p class="muted">还没有录入 WiFi，请在上方添加。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>附近的 WiFi</h2>
+  {% if ap_active %}
+    <p class="muted">当前处于兜底热点模式，无法扫描附近 WiFi；请在上方手动填写 SSID 和密码。</p>
+  {% elif status.available %}
+    <ul class="nearby-list">
+      {% for item in status.available %}
+      <li>
+        <span class="nearby-ssid">{{ item.ssid }}</span>
+        <span class="nearby-meta">（信号 {{ item.signal }}%，{{ item.security }}）</span>
+        <span class="nearby-current">{% if item.ssid == status.active_ssid %}<span class="badge badge-ok">当前</span>{% endif %}</span>
+        <button type="button" class="secondary small" data-fill-ssid="{{ item.ssid }}">填入</button>
+      </li>
+      {% endfor %}
+    </ul>
+  {% elif not status.error %}
+    <p class="muted">未扫描到附近的 WiFi。</p>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.querySelectorAll('[data-fill-ssid]').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var input = document.getElementById('add-ssid');
+    input.value = this.getAttribute('data-fill-ssid');
+    input.focus();
+  });
+});
+</script>
+{% endblock %}

@@ -15,10 +15,11 @@ import os
 import struct
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageCms
+from PIL import Image, ImageCms, ImageDraw, ImageFont
 
 from .config import FRAME_HEIGHT, FRAME_WIDTH, RENDER_VERSION
 from .palette import E6_COLORS, E6_COLOR_SET, E6_NAMES, E6_NAMES_ZH
@@ -70,19 +71,151 @@ class RenderParams:
 
 RENDER_SOURCE_MAX_SIDE = 2000  # 输出仅 800×480；限制渲染源图最大边，避免 26MP 大图在 512MB 设备上 OOM
 
+EXIF_OVERLAY_VERSION = 3
+OVERLAY_FONT_SIZE = 20
+OVERLAY_REGION_WIDTH = 260
+OVERLAY_REGION_HEIGHT = 40
+OVERLAY_MARGIN = 16
+WATERMARK_POSITIONS = (
+    "auto",
+    "top-left",
+    "top-right",
+    "bottom-left",
+    "bottom-right",
+    "none",
+)
+WATERMARK_DATE_FORMATS = (
+    "YYYY-MM-DD HH:mm",
+    "YYYY-MM-DD",
+    "YYYY/MM/DD HH:mm",
+    "YYYY/MM/DD",
+    "YYYY.MM.DD HH:mm",
+    "YYYY.MM.DD",
+    "YYYY年MM月DD日 HH:mm",
+    "YYYY年MM月DD日",
+)
+DEFAULT_DATE_FORMAT = WATERMARK_DATE_FORMATS[0]
+
+
+def normalize_watermark_position(value: str | None) -> str:
+    """校验水印位置：auto 自动避让主体、none 不展示、其余为自定义角落。"""
+    position = (value or "auto").strip().lower()
+    return position if position in WATERMARK_POSITIONS else "auto"
+
+
+def normalize_date_format(value: str | None) -> str:
+    """校验水印日期格式，非法或为空时回退默认格式 YYYY-MM-DD HH:mm。"""
+    fmt = (value or "").strip()
+    return fmt if fmt in WATERMARK_DATE_FORMATS else DEFAULT_DATE_FORMAT
+
+
+_MANUAL_TIME_FORMATS = (
+    "%Y-%m-%dT%H:%M",
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%d %H:%M",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y:%m:%d %H:%M",
+    "%Y:%m:%d %H:%M:%S",
+)
+_MANUAL_DATE_FORMATS = ("%Y-%m-%d",)
+
+
+def normalize_manual_time(value: str | None) -> str:
+    """规范化手动输入的拍摄时间或日期：有具体时间返回 YYYY-MM-DD HH:MM，仅日期返回 YYYY-MM-DD；空或非法返回空串。"""
+    text = (value or "").strip().replace("\x00", "")
+    if not text:
+        return ""
+    for fmt in _MANUAL_TIME_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+    for fmt in _MANUAL_DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return ""
+
+
+def format_watermark_text(taken_at: str | None, date_format: str | None = None) -> str:
+    """按选择的日期格式生成水印文字；源时间仅有日期时不显示时间部分，格式仅日期时也不显示时间。"""
+    canonical = normalize_manual_time(taken_at)
+    if not canonical:
+        raw = (taken_at or "").strip()
+        return raw[:16]
+    has_time = len(canonical) > 10
+    parsed = datetime.strptime(
+        canonical, "%Y-%m-%d %H:%M" if has_time else "%Y-%m-%d"
+    )
+    fmt = normalize_date_format(date_format)
+    if "HH:mm" in fmt:
+        if has_time:
+            fmt = fmt.replace("HH:mm", f"{parsed.hour:02d}:{parsed.minute:02d}")
+        else:
+            fmt = fmt.replace(" HH:mm", "").replace("HH:mm", "")
+    return (
+        fmt.replace("YYYY", f"{parsed.year:04d}")
+        .replace("MM", f"{parsed.month:02d}")
+        .replace("DD", f"{parsed.day:02d}")
+    )
+
+
+@dataclass(frozen=True)
+class OverlayOptions:
+    """EXIF 时间水印选项：自动/自定义位置、自动黑白文字、横竖屏文字方向、手动时间与日期格式。"""
+
+    enabled: bool = False
+    position: str = "auto"
+    vertical: bool = False
+    manual_time: str = ""
+    date_format: str = DEFAULT_DATE_FORMAT
+
+    def normalized(self) -> "OverlayOptions":
+        return OverlayOptions(
+            enabled=bool(self.enabled),
+            position=normalize_watermark_position(self.position),
+            vertical=bool(self.vertical),
+            manual_time=normalize_manual_time(self.manual_time),
+            date_format=normalize_date_format(self.date_format),
+        )
+
+    def cache_token(self) -> str:
+        """作为缓存键的一部分；关闭或该照片/状态选择不展示时返回空串。"""
+        if not self.enabled:
+            return ""
+        options = self.normalized()
+        if options.position == "none":
+            return ""
+        orientation = "v" if options.vertical else "h"
+        token = f"exif-overlay:{options.position}:{orientation}:v{EXIF_OVERLAY_VERSION}"
+        if options.manual_time:
+            token += f":manual={options.manual_time}"
+        if options.date_format != DEFAULT_DATE_FORMAT:
+            token += f":fmt={options.date_format}"
+        return token
+
 
 def default_render_params(state: str | None = None) -> RenderParams:
     """各摆放状态的默认参数：横放/不过滤为 0°，竖放为 90°（配合竖放相框逆时针旋转 90° 使画面正立）。"""
     return RenderParams(rotation=90.0 if state == "vertical" else 0.0)
 
 
-def cache_key(content_hash: str, params: RenderParams, version: int = RENDER_VERSION) -> str:
-    """缓存键 = hash(content_hash + rotation + zoom + center_x + center_y + 版本号)。"""
+def cache_key(
+    content_hash: str,
+    params: RenderParams,
+    version: int = RENDER_VERSION,
+    overlay: OverlayOptions | None = None,
+) -> str:
+    """缓存键 = hash(content_hash + 旋转/缩放/裁剪 + 版本号 [+ EXIF 水印选项])。"""
     p = params.normalized()
     raw = (
         f"{content_hash}|{p.rotation:.1f}|{p.zoom:.3f}|"
         f"{p.center_x:.4f}|{p.center_y:.4f}|{version}"
     )
+    token = overlay.normalized().cache_token() if overlay is not None else ""
+    if token:
+        raw += f"|{token}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -333,17 +466,226 @@ def dither_to_e6(img: Image.Image) -> Image.Image:
     return Image.fromarray(pal[indices])
 
 
-def render_image(source: str | Path | Image.Image, params: RenderParams | None = None) -> Image.Image:
+@dataclass(frozen=True)
+class ExifInfo:
+    """从照片 EXIF 提取的展示信息（仅拍摄时间）。"""
+
+    taken_at: str | None = None
+
+    def overlay_lines(self) -> list[str]:
+        return [self.taken_at] if self.taken_at else []
+
+
+def _format_exif_datetime(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().replace("\x00", "")
+    if not text:
+        return None
+    # EXIF 常见格式：YYYY:MM:DD HH:MM:SS
+    for fmt in ("%Y:%m:%d %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y:%m:%d %H:%M", "%Y-%m-%d %H:%M"):
+        try:
+            from datetime import datetime as _dt
+
+            parsed = _dt.strptime(text[:19], fmt)
+            return parsed.strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+    return text[:16]
+
+
+def read_exif_info(path: str | Path) -> ExifInfo:
+    """读取照片 EXIF 拍摄时间；无 EXIF 或解析失败返回空信息。"""
+    path = Path(path)
+    if not path.is_file():
+        return ExifInfo()
+    try:
+        with Image.open(path) as raw:
+            exif = raw.getexif()
+            exif_ifd: dict[int, object] = {}
+            try:
+                exif_ifd = dict(exif.get_ifd(0x8769))
+            except Exception:
+                exif_ifd = {}
+            taken_raw = (
+                exif_ifd.get(0x9003)
+                or exif_ifd.get(0x9004)
+                or exif.get(0x0132)
+            )
+            return ExifInfo(taken_at=_format_exif_datetime(taken_raw))
+    except Exception as exc:  # 损坏 EXIF 不影响正常渲染
+        logger.debug("读取 EXIF 失败（忽略）%s: %s", path.name, exc)
+        return ExifInfo()
+
+
+@functools.lru_cache(maxsize=8)
+def _load_overlay_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ]
+    windir = os.environ.get("WINDIR", r"C:\Windows")
+    candidates.extend(
+        [
+            os.path.join(windir, "Fonts", "segoeui.ttf"),
+            os.path.join(windir, "Fonts", "arial.ttf"),
+        ]
+    )
+    for candidate in candidates:
+        try:
+            if Path(candidate).is_file():
+                return ImageFont.truetype(candidate, size=size)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:  # 旧版 Pillow 不支持 size 参数
+        return ImageFont.load_default()
+
+
+def _overlay_candidates(width: int, height: int) -> list[tuple[str, int, int]]:
+    box_w, box_h, margin = OVERLAY_REGION_WIDTH, OVERLAY_REGION_HEIGHT, OVERLAY_MARGIN
+    return [
+        ("bottom-right", width - margin - box_w, height - margin - box_h),
+        ("bottom-left", margin, height - margin - box_h),
+        ("top-right", width - margin - box_w, margin),
+        ("top-left", margin, margin),
+    ]
+
+
+def _candidate_region(
+    position: str, width: int, height: int
+) -> tuple[int, int, int, int]:
+    box_w = min(OVERLAY_REGION_WIDTH, width)
+    box_h = min(OVERLAY_REGION_HEIGHT, height)
+    if position.endswith("right"):
+        x = width - OVERLAY_MARGIN - box_w
+    else:
+        x = OVERLAY_MARGIN
+    if position.startswith("top"):
+        y = OVERLAY_MARGIN
+    else:
+        y = height - OVERLAY_MARGIN - box_h
+    x = max(0, min(int(x), width - box_w))
+    y = max(0, min(int(y), height - box_h))
+    return x, y, box_w, box_h
+
+
+def _region_metrics(
+    luma: np.ndarray, saturation: np.ndarray, x: int, y: int, box_w: int, box_h: int
+) -> tuple[float, float, float, float]:
+    region = luma[y : y + box_h, x : x + box_w]
+    sat_region = saturation[y : y + box_h, x : x + box_w]
+    mean = float(region.mean())
+    std = float(region.std())
+    edge = 0.0
+    if region.shape[1] > 1:
+        edge += float(np.abs(np.diff(region, axis=1)).mean()) / 255.0
+    if region.shape[0] > 1:
+        edge += float(np.abs(np.diff(region, axis=0)).mean()) / 255.0
+    # 颜色饱和度高的区域通常包含人物/物体主体，需要避免遮挡
+    saliency = edge * 0.6 + float(sat_region.mean()) * 0.4
+    return mean, std, edge, saliency
+
+
+def choose_overlay_layout(
+    img: Image.Image,
+    text: str = "",
+    position: str = "auto",
+) -> tuple[str, str]:
+    """选择水印角落与文字颜色（black/white）。
+
+    position 为 auto 时按画面内容评分：综合对比度、区域均匀度、边缘复杂度与
+    颜色/边缘显著性（主体检测），优先避让主体并选择干净、对比明显的角落；
+    自定义位置时直接使用所选角落，但文字黑白仍按该区域亮度自动决定。
+    """
+    rgb = np.asarray(img.convert("RGB"), dtype=np.float32)
+    if rgb.ndim != 3 or rgb.shape[2] < 3:
+        return "bottom-right", "black"
+    height, width = rgb.shape[0], rgb.shape[1]
+    luma = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+    saturation = (rgb.max(axis=2) - rgb.min(axis=2)) / 255.0
+    requested = normalize_watermark_position(position)
+    if requested == "none":
+        requested = "bottom-right"
+    if requested != "auto":
+        x, y, box_w, box_h = _candidate_region(requested, width, height)
+        mean, _std, _edge, _saliency = _region_metrics(luma, saturation, x, y, box_w, box_h)
+        return requested, "black" if mean >= 127.5 else "white"
+    best_score = -1e9
+    best: tuple[str, str] = ("bottom-right", "black")
+    for name, raw_x, raw_y in _overlay_candidates(width, height):
+        box_w = min(OVERLAY_REGION_WIDTH, width)
+        box_h = min(OVERLAY_REGION_HEIGHT, height)
+        x = max(0, min(int(raw_x), width - box_w))
+        y = max(0, min(int(raw_y), height - box_h))
+        mean, std, edge, saliency = _region_metrics(luma, saturation, x, y, box_w, box_h)
+        contrast = abs(mean - 127.5) / 127.5
+        score = contrast * 1.4 - (std / 127.5) * 1.0 - edge * 1.8 - saliency * 1.5
+        if score > best_score:
+            best_score = score
+            best = (name, "black" if mean >= 127.5 else "white")
+    return best
+
+
+def apply_exif_overlay(
+    img: Image.Image,
+    source: str | Path,
+    overlay: OverlayOptions | None,
+) -> Image.Image:
+    """叠加拍摄时间；竖放时按观看方向排版。优先使用 EXIF 拍摄时间，无 EXIF 时回退手动填写时间/日期。"""
+    if overlay is None or not overlay.enabled:
+        return img
+    options = overlay.normalized()
+    if options.position == "none":
+        return img
+    exif = read_exif_info(source)
+    text = format_watermark_text(exif.taken_at or options.manual_time, options.date_format)
+    if not text:
+        return img
+    base = img.convert("RGB")
+    # 竖放预览/相框会把画布逆时针旋转 90° 观看；先转到观看方向排版，再转回画布坐标，
+    # 保证文字在实际竖放时保持水平且自动选择的是观看方向的角落。
+    working = base.rotate(90, expand=True) if options.vertical else base.copy()
+    position, color_name = choose_overlay_layout(working, text, options.position)
+    draw = ImageDraw.Draw(working)
+    font = _load_overlay_font(OVERLAY_FONT_SIZE)
+    width, height = working.size
+    x, y, box_w, box_h = _candidate_region(position, width, height)
+    text_width = draw.textlength(text, font=font)
+    bbox = font.getbbox(text)
+    text_height = max(1, bbox[3] - bbox[1])
+    if position.endswith("right"):
+        text_x = x + box_w - 10 - text_width
+    else:
+        text_x = x + 10
+    text_y = y + (box_h - text_height) / 2.0
+    fill = (0, 0, 0) if color_name == "black" else (255, 255, 255)
+    draw.text((text_x, text_y - bbox[1]), text, font=font, fill=fill)
+    if options.vertical:
+        return working.rotate(-90, expand=True)
+    return working
+
+
+def render_image(
+    source: str | Path | Image.Image,
+    params: RenderParams | None = None,
+    overlay: OverlayOptions | None = None,
+) -> Image.Image:
     """渲染入口：返回 800×480、仅含 E6 六色的 RGB 图。"""
     params = (params or RenderParams())
     params.validate()
     params = params.normalized()
+    source_path = source if isinstance(source, (str, Path)) else None
     img = (
         _to_srgb_rgb(source)
         if isinstance(source, Image.Image)
         else load_image(source, max_side=RENDER_SOURCE_MAX_SIDE)
     )
     cropped = crop_fill(img, params)
+    if source_path is not None and overlay is not None and overlay.enabled:
+        cropped = apply_exif_overlay(cropped, source_path, overlay)
     return dither_to_e6(cropped)
 
 
@@ -418,9 +760,10 @@ def cache_file_path(
     content_hash: str,
     params: RenderParams | None = None,
     version: int = RENDER_VERSION,
+    overlay: OverlayOptions | None = None,
 ) -> Path:
     """缓存文件名：<content_hash>_<cache_key>.bmp，前缀便于按照片内容清理。"""
-    key = cache_key(content_hash, params or RenderParams(), version)
+    key = cache_key(content_hash, params or RenderParams(), version, overlay)
     return Path(cache_dir) / f"{content_hash}_{key}.bmp"
 
 
@@ -431,6 +774,7 @@ def get_or_convert(
     cache_dir: str | Path,
     content_hash: str,
     use_cache: bool = True,
+    overlay: OverlayOptions | None = None,
 ) -> tuple[Path, bool]:
     """获取或生成转码缓存 BMP；返回 (缓存文件路径, 是否命中缓存)。
 
@@ -439,7 +783,7 @@ def get_or_convert(
     params = (params or RenderParams())
     params.validate()
     params = params.normalized()
-    cache_path = cache_file_path(cache_dir, content_hash, params)
+    cache_path = cache_file_path(cache_dir, content_hash, params, overlay=overlay)
 
     if use_cache and cache_path.is_file():
         try:
@@ -449,7 +793,7 @@ def get_or_convert(
             logger.warning("缓存文件损坏，重新生成 %s: %s", cache_path, exc)
             cache_path.unlink(missing_ok=True)
 
-    rendered = render_image(archive_file, params)
+    rendered = render_image(archive_file, params, overlay=overlay)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = cache_path.with_name(cache_path.name + f".tmp{os.getpid()}")
     try:

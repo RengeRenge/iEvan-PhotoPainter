@@ -65,6 +65,10 @@ CREATE TABLE IF NOT EXISTS photos (
   width         INTEGER,
   height        INTEGER,
   enabled       INTEGER NOT NULL DEFAULT 1,
+  watermark_position_horizontal TEXT NOT NULL DEFAULT '',
+  watermark_position_vertical   TEXT NOT NULL DEFAULT '',
+  manual_taken_at               TEXT NOT NULL DEFAULT '',
+  date_format                   TEXT NOT NULL DEFAULT '',
   shown_count   INTEGER NOT NULL DEFAULT 0,
   last_shown_at TEXT,
   added_at      TEXT NOT NULL
@@ -134,6 +138,30 @@ class Database:
 
     def _migrate(self) -> None:
         """旧库迁移：把旧参数/摆放状态迁入 photo_configs（横放/竖放两套配置可共存）。"""
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(photos)")}
+        with self.conn:
+            if "manual_taken_at" not in columns:
+                self.conn.execute(
+                    "ALTER TABLE photos ADD COLUMN manual_taken_at TEXT NOT NULL DEFAULT ''"
+                )
+            if "date_format" not in columns:
+                self.conn.execute(
+                    "ALTER TABLE photos ADD COLUMN date_format TEXT NOT NULL DEFAULT ''"
+                )
+            for state, column in (
+                ("horizontal", "watermark_position_horizontal"),
+                ("vertical", "watermark_position_vertical"),
+            ):
+                if column not in columns:
+                    self.conn.execute(
+                        f"ALTER TABLE photos ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                    )
+                    # 旧版单列设置迁移到横放/竖放两套配置
+                    if "watermark_position" in columns:
+                        self.conn.execute(
+                            f"UPDATE photos SET {column} = watermark_position "
+                            "WHERE watermark_position IS NOT NULL AND watermark_position != ''"
+                        )
         if self.get_setting("photo_configs_migrated") != "1":
             columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(photos)")}
             legacy_param_columns = {"rotation", "zoom", "center_x", "center_y"}
@@ -489,6 +517,10 @@ class Database:
             "width",
             "height",
             "enabled",
+            "watermark_position_horizontal",
+            "watermark_position_vertical",
+            "manual_taken_at",
+            "date_format",
             "shown_count",
             "last_shown_at",
             "added_at",

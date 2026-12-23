@@ -1,0 +1,7 @@
+[Unit]
+Description=iEvan PhotoPainter WiFi Auto Switch
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ievan-wifi auto

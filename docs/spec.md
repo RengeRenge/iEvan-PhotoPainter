@@ -3,9 +3,9 @@
 | 项目 | 内容 |
 |---|---|
 | 项目名 | iEvan PhotoPainter |
-| 版本 | v1.6（需求基线） |
-| 日期 | 2026-12-17 |
-| 状态 | 开发中（M1 已完成） |
+| 版本 | v1.8（需求基线） |
+| 日期 | 2026-12-18 |
+| 状态 | M1–M3 已完成，相框实机部署与端到端验证通过（M4 收尾中） |
 | 硬件 | Waveshare RPi Zero PhotoPainter（SKU 33137，PhotoPainter B）+ Raspberry Pi Zero 2 W |
 | 访问地址 | `http://ievan.local:8080`（主机名 `ievan`，详见 §3.4） |
 
@@ -100,7 +100,8 @@
 - 串口控制台用于兜底排障；设备名 `/dev/ttyS0`（mini UART），不是 `/dev/ttyAMA0`。
 - 通过 Raspberry Pi Imager 预配置 Wi-Fi（2.4GHz，国家 CN）、SSH、用户名密码、时区 `Asia/Shanghai`。
 - Python 3 运行环境；依赖：`Flask`、`Pillow`、`pillow-heif`、`numpy`、`spidev`、`gpiozero`/`lgpio`、`smbus2`（或等价 I²C 库）、`rclone`、`avahi-daemon`（mDNS）。
-- 屏幕驱动复用微雪官方例程 `RPi_Zero_PhotoPainter/7in3_e-Paper_E`（型号 `epd7in3e`）的 Python 实现，随项目 vendor 至 `photoframe/epd/`（**不改动官方文件**）。官方例程 `PWR_PIN = 18`，本板为 **GPIO27**，由 `photoframe.display.EpdDisplay` 在运行时纠正引脚（关闭旧 LED、把 `PWR_PIN` 与 `GPIO_PWR_PIN` 指到 27），实测刷屏正常。
+- **rclone 使用官方最新 arm64 构建（v1.76.1）**，安装在 `/opt/photoframe/bin/rclone`（无需 sudo，`config.yaml` 的 `rclone_bin` 指向该路径）；Debian 自带的 1.60.1-DEV 下载个人版 OneDrive 会报 401，不可用。
+- 屏幕驱动复用微雪官方例程 `RPi_Zero_PhotoPainter/7in3_e-Paper_E`（型号 `epd7in3e`）的 Python 实现，随项目 vendor 至 `photoframe/epd/`（**不改动官方文件**）。官方例程 `PWR_PIN = 18`，本板为 **GPIO27**，由 `photoframe.display.EpdDisplay` 在运行时纠正引脚（关闭旧 LED、把 `PWR_PIN` 与 `GPIO_PWR_PIN` 指到 27），2026-12-18 相机实拍确认六色刷屏正常。
 
 #### 3.3.1 网络配置（多网络、优先级、兜底热点）
 
@@ -118,7 +119,8 @@
 - 隐藏 SSID 需显式允许主动扫描：`sudo nmcli connection modify "<SSID>" wifi.hidden yes`。
 - 硬件限制：Zero 2 W 仅支持 2.4GHz，5GHz 的配置可以保存但永远无法连上；国家码 CN 由 Imager「本地化」一次性写入，不随单个连接设置。
 - mDNS 兜底：酒店/公司/商场等网络的客户端隔离（AP isolation）或 mDNS 屏蔽会导致 `ievan.local` 解析失败，此时改用本节串口控制台排障，或按当时分配到 IP 直连 `http://<IP>:8080`。
-- 兜底热点（默认不启用）：可配置为「连续 N 分钟无任何已知网络可连」时自动开启 `ievan-setup` 热点，供手机接入后台现场换网。属运维便利项，M1 不实现，记入 §13。
+- **兜底热点（v1.8 已实现，默认启用）**：连续等待时间（`idle_minutes`，默认 1 分钟，后台可配 1–120）连不上任何已录入 WiFi 且当前无任何 WiFi 连接时，特权助手自动开启 2.4GHz 热点（默认 SSID `ievan-setup`、默认密码 `20260913`，后台可改名改密，密码 8–63 位），手机连接后访问 `http://10.42.0.1:8080` 进入后台配置 WiFi。**单网卡限制**：热点模式下 wlan0 被 AP 占用，附近 WiFi 扫描不可用，后台页面会明确提示并允许手动填写 SSID；热点期间助手每约 180 秒短暂关闭热点探测一次已录入 WiFi，若恢复可达则自动连接并关闭热点，若仍不可达则重新开启热点；后台保存 WiFi 配置后助手立即关闭热点并切回客户端模式连接，连接失败会自动重新开启热点避免失联；已连接任意其他 WiFi（含未录入网络）时不进入热点模式。
+- **Web 后台 WiFi 管理（v1.8）**：后台「WiFi」页可录入/编辑/删除多个 WiFi（SSID、密码、优先级 0–999、隐藏网络），并查看当前连接与附近扫描列表；配置存于数据库 `wifi_networks` 表并写入 `/opt/photoframe/data/wifi.json`（权限 600，结构 `{"networks":[...], "ap":{"enabled","ssid","password","idle_minutes","probe_seconds"}}`，兼容旧版纯数组），由 root 包装脚本 `/usr/local/sbin/ievan-wifi` 执行 `/opt/photoframe/ievan-wifi`（助手本体归 `renge`，后续部署自动更新；`deploy/setup_wifi_helper.py` 一次性安装包装脚本、免密 sudoers 与 `ievan-wifi-auto.timer`）同步为 NetworkManager 连接 `ievan-wifi-<id>`（`connection.autoconnect yes` + `autoconnect-priority`）；`ievan-wifi-auto.timer` 每约 60 秒检查附近可达 WiFi，若当前连接不在配置中或存在优先级更高且可达的已配置网络则自动切换，否则保持现状；原 Imager 写入的 `netplan-*` 连接保留作为兜底不受影响；密码只在数据库/`wifi.json` 中使用，不在页面、日志与审计中回显。
 
 ### 3.4 主机名与访问地址（已定）
 
@@ -202,6 +204,7 @@
 ```
 /opt/photoframe/
 ├── photoframe/              # 项目代码包（含 vendored 官方 epd 驱动 photoframe/epd/ 与模板 photoframe/templates/）
+├── bin/rclone               # 官方最新版 rclone（v1.76.1，arm64，无需 sudo 安装）
 ├── venv/                    # Python 虚拟环境（--system-site-packages，复用 apt 的 Pillow/numpy）
 ├── photos/                  # rclone sync 镜像（原图，应用只读）
 ├── archive/                 # 原图归档：<sha256前2位>/<sha256>.<ext>（与 OneDrive 照片对应，只读）
@@ -210,6 +213,8 @@
 ├── data/default.bmp         # 空库兜底默认图（可由后台上传更换）
 ├── data/backups/photoframe-YYYYMMDD.db # 数据库每日轻量备份（保留最近 7 份）
 ├── data/thumbs/             # 照片库缩略图缓存（可删，自动重建）
+├── data/wifi.json           # 后台录入的 WiFi 列表与兜底热点设置（含密码，权限 600，由特权助手应用到 NetworkManager）
+├── ievan-wifi               # WiFi 特权助手脚本本体（归 renge，可随部署更新；/usr/local/sbin/ievan-wifi 为 root 包装脚本）
 ├── logs/photoframe.log      # 运行日志（5MB × 30 轮转）
 └── config/config.yaml       # 配置（rclone_bin、rclone_source、display_mode、sync_timeout、oauth_client_id/oauth_client_secret/oauth_tenant、ina219_address；含 secret 时权限 600）
 ~/.config/rclone/rclone.conf # 相框专用的 OneDrive 授权 token（权限 600，运行用户可写）
@@ -219,6 +224,7 @@
 - **授权独立性**：相框使用自己单独的 OneDrive 授权 token，**不与开发 PC 或其他设备共用同一份 `rclone.conf`**（微软会轮换 refresh token，多端共用会互相失效）。
 - 运行相框任务与 Web 后台的用户必须是同一个（对 `rclone.conf` 有读写权限），并显式传入同一个 `--config` 路径，确保 rclone 刷新后的新 token 能写回。
 - 建议在 Azure 免费注册自有应用并使用自定义 `client_id`（rclone `Making your own client_id`），避免与所有用户共用 rclone 默认 client_id 带来的限流/策略变化风险。
+- OneDrive 相册目录根下的 `ievan-backup.json`：运行配置与照片设置备份（不随图片同步到 `photos/`，见 §5.12）。
 
 ---
 
@@ -229,7 +235,8 @@
 - 使用 `rclone sync <remote:相册目录> /opt/photoframe/photos`（镜像同步，OneDrive 是唯一事实源），每次定时任务开始前执行一次；后台可关闭自动同步或手动触发。
 - 同步参数需排除隐藏文件与临时文件：`--exclude ".*"`、`--exclude "._*"`、`--exclude "*.tmp"`、`--exclude "*.part"`（避免 macOS/同步中的临时文件引发问题）。
 - **只同步支持的图片格式**：`--include "*.jpg"` / `*.jpeg` / `*.png` / `*.heic` / `*.heif`（含大写扩展名），其后 `--exclude "*"`；`--max-size 50M` 与 FR-2 单文件上限一致。原因：相机胶卷类目录常混有视频（单个可达数百 MB），全量镜像会撑爆 TF 卡（2026-12-18 实测 9 个 MP4 即占 7GB）。rclone 过滤规则按出现顺序匹配，`--include` 必须写在 `--exclude "*"` 之前。
-- 单次同步超时默认 300 秒；失败不阻塞后续选图与刷屏。
+- 单次同步超时默认 300 秒，可在 `config/config.yaml` 的 `sync_timeout` 调整（大相册/慢网络建议调大；2026-12-18 实机部署设为 3600 秒，`onedrive:i颖` 9 张首次同步实测约 99 秒）；失败不阻塞后续选图与刷屏。
+- rclone 会提示 `Using --filter is recommended instead of both --include and --exclude as the order they are parsed in is indeterminate`；实测过滤结果正确（仅同步图片），该警告可忽略，后续可改为等价 `--filter "+ *.jpg" ... --filter "- *"` 消除。
 - 记录并展示：上次同步时间、成功/失败、耗时、失败原因（后台红字提示）。
 - 同步完成后比对本地照片：
   - **新增文件**：经哈希去重后入库并生成缩略图；
@@ -238,6 +245,8 @@
 - 同名文件内容发生变化时：新内容作为当前版本入库与归档，旧版本归档与缓存（不再被任何照片引用）一并清理。
 - 入库时把原图原样复制到 `archive/`（内容寻址，只读）；后续所有转码只读归档原图。
 - 不把 OneDrive 凭证暴露给 Web 前端；`rclone.conf` 权限 600。
+- **OneDrive 配置备份与自动恢复（v1.8，FR-12）**：相册目录根下的 `ievan-backup.json` 保存运行配置与照片设置，同步成功后按需上传；重刷系统后重新授权 OneDrive 并选择相册目录，首次同步自动恢复全部设置（详见 §5.12）。
+- **照片库上传/删除写回 OneDrive（v1.8 补充，FR-13）**：除单向镜像同步外，后台照片库支持上传单张照片与删除照片；均先通过 rclone 写 OneDrive 成功后再更新本地照片库，并与同步/刷新共用文件锁串行执行，详见 §5.13。
 
 **OneDrive 授权维护（FR-1a）**：
 
@@ -267,27 +276,35 @@
   - EXIF Orientation 必须应用（手机照片方向正确）；
   - Display P3/广色域转 sRGB 后再量化；
   - Live Photo 只取静态照片部分（`.HEIC`），同名 `.MOV` 忽略；
-  - 删除照片中的 GPS 等 EXIF 不进入展示环节（不对外展示原图）。
+  - 照片中的 GPS 等 EXIF 不进入展示环节（不对外展示原图、不展示拍摄位置）；仅当用户开启「显示 EXIF 拍摄时间」选项时，才读取并叠加拍摄时间（见 §5.3）。
 - 不支持或损坏的文件：跳过、记录日志，不参与选图。
 - 单文件大小上限 50MB；超限跳过并记日志。
+- **大图内存约束（v1.8，512MB 内存实机 OOM 后确定）**：手机原图可达 26MP（6240×4160，整图 RGB 约 78MB），处理时不得做多余整图拷贝：
+  - 入库扫描只读文件头获取方向校正后的宽高（`render.image_dimensions`），不整图解码；
+  - 缩略图生成通过 JPEG `draft` 按缩小尺寸解码（`load_image(max_width=...)`），不加载全尺寸；
+  - 渲染解码仅保留单份像素（EXIF 方向为 1 时不再复制），旋转/裁剪/抖动按需生成 800×480 输出。
 
 ### 5.3 FR-3 六色转码与裁剪规则
 
 - 输出：800×480、24-bit BMP，颜色限定为 E6 官方六色调色板（黑/白/红/黄/蓝/绿），由官方 `epd7in3e` 驱动可直接刷屏。
 - 抖动算法：Floyd–Steinberg 误差扩散（与官方六色转换工具效果对齐；调色板 RGB 与驱动颜色编码的映射集中在 `app/render/palette.py`，用官方工具输出样图做回归校验）。
-- **处理顺序固定**：解码 + EXIF 方向 → 旋转 → 填充裁剪（缩放/定位） → 六色抖动。
+- **处理顺序固定**：解码 + EXIF 方向 → 旋转 → 填充裁剪（缩放/定位） → 可选 EXIF 水印 → 六色抖动。
+- **墨水屏原生方向修正（v1.8 修正）**：实测相框横放时墨水屏原生显示方向与后台预览相差 180°，`EpdDisplay.show` 在刷屏前统一将画面旋转 180°；缓存 BMP、六色预览、概览当前显示预览与调整页普通预览仍保持用户视角不变，因此实际摆放看到的方向与后台预览/六色预览一致（不改变照片的 rotation 参数）。**竖放方向修正（v1.8 修正）**：物理竖放同样相对旧预览差 180°，实际底部为横放左侧；预览相框左侧竖条改为竖放时逆时针旋转 90° 转到底部；旧竖放配置在数据库迁移时 rotation 统一 +180°（模 360，仅执行一次），竖放默认参数改为 rotation=90°，使实际竖放与预览一致。
 - **旋转**（单张设置，Web 后台可调）：
-  - `rotation`：顺时针旋转角度（度），范围 0–359.9，默认 0；
+  - `rotation`：顺时针旋转角度（度），范围 0–359.9；横放默认 0°，竖放默认 90°（v1.8 修正：配合竖放预览逆时针旋转 90° 使画面正立）；
   - 提供 0° / 90° / 180° / 270° 快捷按钮，也支持任意角度输入/滑块；
   - 旋转后统一按「填充」模式裁剪到 800×480，不出现黑边/白边。
 - **默认裁剪模式 = 填充（fill）**：等比缩放至刚好覆盖 800×480，居中裁剪超出部分（等价于 Windows 桌面壁纸「填充」）。
 - **单张覆盖设置**（Web 后台可调，均为非破坏性参数）：
-  - `rotation`：旋转角度，默认 0（见上）；
+  - `rotation`：旋转角度，横放默认 0°、竖放默认 90°（见上）；
   - `zoom`：缩放系数，范围 1.0–4.0，默认 1.0（相对默认填充的放大倍数）；
   - `center_x / center_y`：裁剪中心点，范围 0.0–1.0（归一化坐标），默认 0.5 / 0.5；
-  - 未自定义时按默认填充处理；提供「恢复默认」按钮（rotation=0、zoom=1.0、center=0.5/0.5）；设置页另提供「全部照片恢复默认」。
+  - **按摆放状态分开的配置（v1.8 修正）**：每张照片可为「横放 / 竖放」两个状态分别保存一套上述参数（rotation/zoom/center_x/center_y 及预览方向），两套配置可共存、互不影响，存于 `photo_configs` 表（原「通用/任意」状态已移除，旧数据自动迁为横放配置）；未配置任何状态的照片在不过滤模式及手动切换展示时按默认参数（横放/不过滤旋转 0°、竖放旋转 90°、缩放 1.0、居中）处理，不参与横放/竖放模式轮播；「恢复默认」仅重置当前状态的参数，「清除此状态设置」删除当前状态的配置；照片内容更新（OneDrive 同名文件变化）时清空该照片全部状态配置回到默认。
+  - 未自定义时按默认填充处理；提供「恢复默认」按钮（横放 rotation=0°、竖放 rotation=90°、zoom=1.0、center=0.5/0.5）；设置页另提供「全部照片恢复默认」（重置全部状态配置的参数，保留配置状态与启用/停用状态）。
+- **EXIF 拍摄时间水印（可选，默认关闭）**：设置页提供全局开关 `exif_overlay_enabled`（默认 `0`），不读取/不显示地理位置。开启后读取照片 EXIF 的 `DateTimeOriginal`（缺失时回退 `DateTimeDigitized` / `DateTime`），格式化为 `YYYY-MM-DD HH:MM`。在填充裁剪后的 800×480 画面上**根据画面内容自动选择角落与文字颜色**：对四个角落的固定候选区域（260×40，边距 16）分别计算亮度均值/标准差/边缘复杂度，并结合颜色饱和度与边缘显著性进行主体检测评分（避免遮挡人物/物体主体），优先选择对比明显（亮背景用黑字、暗背景用白字）且干净均匀的角落；不绘制底板，直接叠加单行文字后再进行六色抖动。照片无拍摄时间 EXIF 且未手动填写时间时该照片不显示水印，不影响正常渲染。**无 EXIF 手动时间（v1.8 补充，2026-12-23）**：调整页在照片无 EXIF 拍摄时间时显示「拍摄时间（无 EXIF，时间可留空）」输入（`manual_taken_date` 日期 + 可选 `manual_taken_time` 时间；`photos.manual_taken_at` 有具体时间时存 `YYYY-MM-DD HH:MM`，留空时间时仅存 `YYYY-MM-DD`），有 EXIF 时优先 EXIF 且不显示该输入；手动时间/日期与 EXIF 时间同样用于普通预览、六色预览、概览当前显示预览与刷屏水印，并随「保存调整」持久化（输入变化即时更新普通预览），纳入 OneDrive 备份恢复（`manual_taken_at` 字段）；保存后若全局水印开启且当前显示该照片则自动重刷。**照片日期格式（v1.8 补充，2026-12-23）**：每张照片可配置日期格式 `photos.date_format`，调整页提供「日期格式」下拉，支持 `YYYY-MM-DD HH:mm`（默认）、`YYYY-MM-DD`、`YYYY/MM/DD HH:mm`、`YYYY/MM/DD`、`YYYY.MM.DD HH:mm`、`YYYY.MM.DD`、`YYYY年MM月DD日 HH:mm`、`YYYY年MM月DD日`；水印按所选格式输出（`format_watermark_text`），格式仅日期或来源仅日期（如手动只填日期）时不显示时间部分；该配置随「保存调整」持久化、纳入 OneDrive 备份恢复（`date_format` 字段）与缓存键（非默认格式时附加 `:fmt=<格式>`），六色预览请求可携带未保存的 `date_format` 查询参数；调整页普通预览前端同步按同一规则格式化；保存后若全局水印开启且当前显示该照片则自动重刷。单张调整页提供「时间水印位置」选择：`auto`（默认，自动避让主体）、自定义左上/右上/左下/右下角、`none`（不展示），自定义位置仍自动按背景亮度取黑/白字；横放与竖放各自独立保存一套配置（`photos.watermark_position_horizontal` / `photos.watermark_position_vertical`，旧版单列 `watermark_position` 自动迁移复制两列），切换横/竖标签时前端同步切换对应位置的未保存值与预览；该设置随「保存调整」持久化并纳入 OneDrive 备份恢复（`none` 不叠加水印且使用无叠加缓存键）。竖放状态/竖放预览时（画面按观看方向逆时针旋转 90°）水印先转到观看方向排版再转回画布坐标，保证实际竖放时文字水平且按观看方向避让主体；六色预览请求可携带未保存的 `watermark_position` 查询参数以保持所见即所得。水印选项纳入缓存键（仅开启且该照片当前状态非 `none` 时附加 `exif-overlay:<position>:<h|v>:v3`，有手动时间时再附加 `:manual=<YYYY-MM-DD[ HH:MM]>`，日期格式非默认时再附加 `:fmt=<日期格式>`，关闭或选择不展示时保持原有缓存键不变）；概览当前显示预览、调整页普通预览（前端 canvas 按同一套评分/竖放算法即时自动定位或使用自定义位置并自动取色）与六色预览均带水印；保存设置切换开关或保存水印位置后，若当前显示该照片则自动重刷；全局开关纳入 OneDrive 备份恢复。
 - **六色模拟预览**：后台基于同一套调色板 + 抖动算法生成预览图（与最终刷屏结果一致的 BMP 渲染为 PNG 展示），调整旋转/缩放/裁剪位置时可实时预览。
-- **缓存**：缓存键 = `hash(content_hash + rotation + zoom + center_x + center_y + 版本号)`；命中则直接使用；参数修改或照片内容变化后自动生成新缓存；缓存可随时清空并从原图归档重建；旧缓存定期清理，默认上限 500 张（约 575MB）并保留当前图。
+- **渲染源图内存限制（v1.8 修正）**：渲染与概览当前显示预览解码源图时限制最大边 2000px（`RENDER_SOURCE_MAX_SIDE`），JPEG 通过 draft 直接按缩小尺寸解码（如 6240×4160 解码为 3120×2080，单份内存约 19MB），避免大图渲染在 512MB 设备上触发 OOM。
+- **缓存**：缓存键 = `hash(content_hash + rotation + zoom + center_x + center_y + 版本号 [+ exif-overlay:<position>:<h|v>:v3[ :manual=<时间/日期>][ :fmt=<日期格式> ]])`（仅开启 EXIF 时间水印时附加后缀；手动时间与日期格式参与后缀）；命中则直接使用；参数修改、水印开关/位置/横竖方向变化或照片内容变化后自动生成新缓存；缓存可随时清空并从原图归档重建；旧缓存定期清理，默认上限 500 张（约 575MB）并保留当前图。
 - 性能目标：Zero 2W 上单张转码 ≤ 30 秒（作为 NFR，实机 M2 验收；若超时则优化或后台异步预转码）。
 
 ### 5.4 FR-4 选图策略
@@ -296,42 +313,49 @@
 - 新照片（同步新增且启用）在入库后随机插入当前轮队列；被停用（enabled=0）的照片在下一次抽取时跳过并从队列移除（照片记录与原图均不删除）。
 - 历史与统计：记录每张照片 `shown_count`、`last_shown_at`；记录展示历史 `history`。
 - 后台可切换为「纯随机」（每次独立均匀随机，允许重复，仅避免连续相同）作为备选项；默认仍为洗牌轮播。
+- **摆放模式（v1.8，修正）**：设置项 `placement_mode` 支持「不过滤（any，默认）/ 横放（horizontal）/ 竖放（vertical）」。相框物理上只有横放/竖放两种方向（当前硬件无重力传感器，由用户手动设置）；「不过滤」不是物理方向，而是不做方向筛选的默认兜底模式（界面文案明确为「不过滤」，概览页同步显示）。照片在 `photo_configs` 中可分别配置「横放（horizontal）/ 竖放（vertical）」两套参数，两套配置可共存（不再有照片级「任意」状态）；**配置匹配规则**：横放模式**只轮播已配置「横放」的照片**，竖放模式**只轮播已配置「竖放」的照片**（未配置对应状态的照片不参与横放/竖放模式轮播）；**不过滤模式所有照片都不过滤**（保证新同步/未配置照片默认能显示）。**生效参数选择**：横放模式使用横放配置（手动切换展示缺失时用默认参数），竖放模式使用竖放配置；不过滤模式照片有配置就按「横放 → 竖放」展示已配置的参数（横放优先），没有配置使用默认参数。选图时先按摆放模式过滤启用照片（`enabled_photo_ids(placement_mode)`，横放/竖放模式排除未配置对应状态的照片），再进入洗牌/纯随机；洗牌队列中不适用当前模式的 id 会被自动清理；没有任何适用照片时按空库兜底显示默认图。当前硬件无重力/加速度传感器（I²C 仅检测到 INA219 `0x43` 与 RTC DS3231 `0x68`），摆放模式由用户手动设置。
 - 空库兜底：没有可用照片时显示默认图（`data/default.bmp`，可由后台更换，可选做纪念日专属图），并记日志。
 
 ### 5.5 FR-5 调度规则
 
-- systemd timer 每 4 小时整点触发一次刷新任务（见 §8.2）。
-- 触发后先判断静音时段：处于静音时段直接退出并记一行日志，不补刷。
+- systemd timer 每 4 小时整点触发一次刷新任务（见 §8.2）；另在相框 `renge` 用户 crontab 安装每小时触发 `photoframe refresh`（`0 * * * *`，同样走非 force 的调度流程，见 §8.2）。
+- 触发后先判断静音时段：处于静音时段直接退出并记一行日志，不补刷；随后判断自动轮播是否暂停；再按 `refresh_interval_hours` 与 `last_refresh_at` 判断是否到期（`previous_refresh_at(now)` 取当前时刻之前最近一个非静音触发点，`last_refresh_at < 该时刻` 才执行；尚未刷新过视为到期）。未到期跳过并记一行日志，不刷屏、不同步。手动刷新/换一张/切图等 `force=True` 操作不受静音、暂停与间隔限制。这样后台设置的刷新间隔（1–24 小时）真正生效，且与固定 4 小时 systemd timer 重叠触发时只有到期的那一次会执行；定时任务失败或超时后下一小时会自动重试。
 - 定时任务为 one-shot：同步 → 选图 → 转码 → 刷屏 → 记录状态；任意一步失败按 §10 容错处理。
 - 开机/重启：不强制刷新（屏幕物理保留上一张图）；等待下一个非静音触发点。
 - 时间：NTP 优先，RTC 兜底；时区 `Asia/Shanghai`。
-- next_refresh_at 在后台展示，按静音规则计算下一个有效触发时刻。
+- next_refresh_at 在后台展示，按静音规则计算下一个有效触发时刻（与实际按 `refresh_interval_hours` 网格 + 到期判断执行的调度一致）。
 
 ### 5.6 FR-6 刷屏
 
 - 通过 `epd7in3e` 驱动刷屏，注意 PWR = GPIO27（非官方通用 demo 默认值）。
 - 刷新期间加全局锁（`fcntl.flock`），禁止并发刷新；失败重试一次，仍失败则记录错误并跳过。
 - 刷新前先完成 BMP 转码与文件校验（尺寸、颜色合法性），避免把坏图送进驱动。
-- 记录耗时（预期 10–20 秒）。
+- 记录耗时（预期 10–20 秒；实机整次 `redisplay` 约 22 秒、完整 `refresh` 约 40–59 秒）。
+- **刷新闪烁说明（v1.8 补充，2026-12-22）**：7.3 英寸 E6（Spectra 6）六色墨水屏 `epd7in3e` 不支持局部刷新或无闪烁刷新，官方手册标注刷新时间约 25 秒且全刷过程必然闪烁（用于消除残影）；软件无法把它改成渐变/柔和动画。当前 `EpdDisplay.show()` 已是最小化刷屏：只调用一次 `epd.init()` + `epd.display()` + `epd.sleep()`，不额外 `Clear()`、不重复刷新；降低闪烁观感只能通过减少刷屏触发次数（调整 `refresh_interval_hours`、扩大静音时段、减少保存调整自动重刷）实现，不能通过驱动参数消除。
+- **GPIO 隔离与释放（v1.8，实机发现 `GPIO busy` 后确定；v1.8 补充：显式释放实现）**：`gpiozero`/`lgpio` 申请到的 GPIO 在进程退出前不会自动释放；Web 常驻进程若在进程内直接刷屏，会一直占用 RST/DC/BUSY/PWR 等引脚，导致之后定时任务或 CLI 刷屏报 `lgpio.error: 'GPIO busy'` 而失败。因此 Web 后台触发的刷新/换图/仅重刷等操作必须通过**独立子进程**（如调用 CLI 入口）执行刷屏，或在每次刷屏完成后显式释放全部 GPIO；任何时刻只有一个进程持有屏幕 GPIO（与刷新文件锁共同保证串行）。当前实现采用**延迟加载 + 显式释放**（`photoframe/display.py`）：`EpdDisplay` 构造时不导入驱动、不占 GPIO，首次 `show()` 才导入/重载 `epdconfig` 并纠正 PWR=GPIO27；每次 `show()` 的 `finally` 中先让屏进入休眠，再关闭 SPI、关闭所有 gpiozero 引脚设备、关闭 `gpiozero.Device.pin_factory`（`LGPIOFactory.close()` 释放 `/dev/gpiochip0` 与 gpio-line 文件描述符）并重置 `Device.pin_factory = None`；下次刷屏通过 `importlib.reload(epdconfig)` 重新申请。`service.py` 在刷屏循环的 `finally` 中调用 `display.close()` 兜底，`create_display` 的异常捕获扩大到 `Exception`（覆盖 `GPIO busy` 等驱动初始化异常），失败时记录 failed 历史并释放锁，不再以未捕获 traceback 崩溃。
 
 ### 5.7 FR-7 Web 后台
 
-监听 `0.0.0.0:8080`，地址 `http://ievan.local:8080`；单管理员账号 + 密码登录（密码哈希存储，会话 Cookie + CSRF 防护；登录失败 5 次锁定 60 秒）。
+监听 `0.0.0.0:8080`，地址 `http://ievan.local:8080`；单管理员账号 + 密码登录（密码哈希存储，会话 Cookie + CSRF 防护；登录失败 5 次锁定 60 秒）；**默认管理员账号 `admin`、默认密码 `20260913`**（首次启动自动初始化，可在后台「设置」修改，也可用 `photoframe passwd` 覆盖）。
 
 | 页面/模块 | 需求 |
 |---|---|
-| 概览/设备状态 | 当前显示照片 thumb、下次刷新时间（已按静音规则计算）、上次同步时间与结果、**OneDrive 授权状态（正常/已失效）与脱敏错误摘要**、电量电压/充电状态（INA219）、系统运行时长、SD 卡剩余空间 |
-| 照片库 | 网格缩略图；显示启用/停用、显示次数、上次显示时间、当前显示标记；支持启用/停用、筛选；**不提供删除原图的破坏性操作**（想隐藏照片用「停用」，本地原图与归档始终保留） |
-| 单张调整 | 画布拖拽 + 缩放条 + 旋转（0/90/180/270 快捷 + 任意角度）+ 六色模拟预览；保存（更新旋转/裁剪参数并失效缓存）；恢复默认；「仅重刷当前图」；所有调整只写数据库参数，不修改原图 |
+| 概览/设备状态 | 当前显示照片（**v1.8 修正**：显示模型单独放在「概览」标题下方、不使用卡片包裹；套用与调整页一致的木制外壳相框预览，横/竖方向随当前摆放模式；图片由 `/photos/<id>/display-preview?v=<参数哈希>` 按当前摆放模式实际渲染参数（旋转/缩放/裁剪）生成 800×480 彩色 JPEG 预览并按参数哈希缓存，URL 版本号随模式/参数变化（避免浏览器复用旧缓存），竖放/横放模式正确应用对应配置）、下次刷新时间（已按静音规则计算）、上次同步时间与结果、**OneDrive 授权状态（正常/已失效）与脱敏错误摘要**、电池电压与估算电流/充电状态（INA219，`0x43`；充电状态按电流阈值估算，插电稳定时可能显示未知）、系统运行时长、SD 卡剩余空间 |
+| 照片库 | 网格缩略图；显示启用/停用与当前显示标记（**不显示展示次数与上次展示时间**，v1.8）；**摆放状态小图标（v1.8 修正）**：卡片徽标区用纯 CSS 小矩形图标表示已配置的摆放状态（横条 `.mode-icon.h` 代表横放、竖条 `.mode-icon.v` 代表竖放，可同时显示两个；未配置任何状态不显示图标），不带文字，每个图标带 title 说明该状态适用模式；文件名最多两行（超出省略）且固定保留两行高度，保证各卡片等高、布局一致；支持启用/停用、筛选；**「切换」按钮（v1.8）**：每张照片卡片提供两字按钮「切换」并放在按钮行最前，其后依次为「调整」「停用/启用」（均两字）；单张调整页在「保存调整」旁提供「切换展示」按钮（共用 `POST /photos/<id>/show`），调整页四个操作按钮统一为 4 字（保存调整 / 切换展示 / 恢复默认 / 停用照片|启用照片）；点击后后台立即按该照片当前参数转码并刷屏（不执行同步、不改选图队列与展示计数，历史 trigger=redisplay）；**若当前已展示该照片，切换按钮置灰禁用**；**横放/竖放模式下若该照片未配置对应状态，切换按钮同样置灰且不提交，点击后复用页面顶部提示条（`#flash-area` 的 `.flash` 样式，约 3.5 秒自动淡出，不用弹窗）显示「饱饱，这张照片还未配置{横放|竖放}的参数，先去配置一下」（服务端 `POST /photos/<id>/show` 同样拦截并 flash 提示，不触发重刷）**；**照片库支持上传与删除（v1.8 补充，FR-13）**：页面顶部只保留「上传照片」按钮（`POST /photos/upload`，点击弹出隐藏的文件选择器，选完自动提交并显示转圈「上传中…」，单张 JPG/PNG/HEIC ≤50MB，同名不覆盖，上传成功写入 OneDrive 并加入本地库）；每张卡片提供「删除」按钮（`POST /photos/<id>/delete`，二次确认后整张卡片覆盖半透明遮罩并显示转圈「删除中…」，按钮文案不变避免按钮变宽换行，先从 OneDrive 删除成功后清理本地记录/归档/缓存/缩略图，客户端无刷新移除卡片并更新计数，连续删除不重置页面，当前显示照片被删时自动切换下一张）；**卡片不再有独立「调整」按钮**，点击缩略图/照片进入调整页（与调整按钮功能一致）（v1.8 调整） |
+| 单张调整 | 旋转（0/90/180/270 快捷 + 任意角度）+ 缩放条 + 裁剪中心 + **摆放状态配置（v1.8 修正）**：页面提供「横放 / 竖放」状态切换页签（`?state=horizontal|vertical`），每个页签直接显示「已设置/未设置」标记（v1.8 界面精简：不再重复显示「当前编辑」「已设置的状态」提示、各状态独立保存等长说明及冗余预览提示文字；六色预览未生成时保留一行居中占位提示，避免灰底预览框塌成扁条）；每个状态各自保存一套旋转/缩放/裁剪参数，两套配置可共存、互不影响（存于 `photo_configs`）；无 EXIF 拍摄时间的照片在「时间水印位置」下方提供「拍摄时间（无 EXIF，时间可留空）」日期 + 可选时间输入（有 EXIF 时隐藏，优先 EXIF），同时提供「日期格式」下拉（默认 `YYYY-MM-DD HH:mm`，可选多种分隔符与中文年月日、仅日期格式）；两者均随「保存调整」保存并即时更新预览；「保存调整」只保存当前状态的配置；「恢复默认」只重置当前状态的参数；提供「清除此状态设置」按钮（`POST /photos/<id>/config/clear`，带 `state` 参数，只删除当前状态的配置，未设置时禁用）；**切换展示拦截（v1.8）**：横放/竖放模式下若当前照片未配置对应状态，调整页「切换展示」按钮同样置灰，点击后复用页面顶部提示条显示「饱饱，这张照片还未配置{横放|竖放}的参数，先去配置一下」（约 3.5 秒自动淡出）；调整页默认打开与当前相框摆放模式对应的状态（不过滤模式默认打开「横放」状态）；保存/恢复默认/清除后仅当当前摆放模式下生效的画面参数变化且屏幕当前显示的正是该照片时才清缓存并自动重刷； + **普通预览（非六色，始终显示，v1.8 调整）**：服务端仅提供 960px 宽的普通 JPEG 预览图（`/photos/<id>/normal`，draft 解码生成并缓存于 `data/thumbs/`），浏览器用 canvas 按与后端 `crop_fill` 相同的几何本地实时绘制旋转/缩放/裁剪效果，拖动画面或改参数即时更新、零服务端转码开销；**预览与实际渲染一致 + 可移动范围限制（v1.8）**：按当前旋转/缩放计算裁剪窗口与中心点有效范围，某方向无可移动空间（如默认填充下图片宽度刚好铺满）时锁定该方向为居中并禁用对应控件，拖动/滑块/输入都只允许在有效范围内变化（拖到边界不再改变数值），确保预览画面就是实际刷屏画面；**预览带相框外形（v1.8）**：普通预览用木色相框 + 白色卡纸 + 深色支架条包裹（不使用文字标注，避免挤压预览画面）：**水平与竖直预览外形完全一致，只保留左侧一条竖条（v1.8 修正：按实测实际底部为横放时的左侧，竖放时左侧竖条转到下方）**，不再有底部横条；**相框横竖切换按钮（v1.8）**：预览上方提供「切换为竖直预览 / 切换为水平预览」按钮，竖直预览将整个相框逆时针旋转 90° 呈竖放外观（左侧竖条随之转到底部，外形不发生变化），**水平与竖直预览使用同一相框宽度（`--frame-w`，大小比例完全一致），宽度按预览卡片实际可用宽度动态计算（`frame-stage` + ResizeObserver，仅在宽度变化时更新，最大 560px），保证旋转前后都不超出预览卡片且旋转动画期间不会反复触发布局；页面改为顶栏固定 + 内容区独立滚动（`.page-scroll { overflow-y: auto; scrollbar-gutter: stable; }`），滚动条槽位只出现在内容区，顶栏始终通栏不被截断，滚动条出现/消失也不引起内容横向跳动**，切换时带 0.35s 旋转/尺寸过渡动画（`prefers-reduced-motion` 时禁用动画），拖拽方向同步换算，便于按实际摆放方向调整照片；**预览方向（v1.8 修正）**：预览方向**不再持久化记录**，由当前状态决定——横放状态默认水平预览、竖放状态默认竖直预览；点击「横放 / 竖放」页签时前端无刷新切换（保留未保存的表单参数），并播放相框旋转/尺寸过渡动画，同时同步当前编辑提示、清除按钮禁用状态、表单隐藏 state 与 URL `?state=`；页面上的「切换为竖直预览/水平预览」按钮仅作临时查看切换，不写入数据库；**六色模拟预览默认不生成、按需点击「生成六色预览」**才按当前参数渲染一次；保存（更新旋转/裁剪参数并失效缓存；**若屏幕当前显示的正是该照片，则后台自动重刷**使其立即生效，否则只保存参数不刷屏）；恢复默认（同规则：当前显示该照片时自动重刷）；界面不提供「仅重刷当前图」按钮；所有调整只写数据库参数，不修改原图；界面不展示「非破坏性/只改参数/缓存重建/转码负载」等程序实现说明，只保留面向用户的简短提示 |
 | 批量/重置 | 设置页提供「全部照片恢复默认调整」（保留启用状态），同样是非破坏、可逆操作 |
-| 操作 | `立即刷新`（完整流程，含同步与选下一张）、`换下一张`（不等同步，直接选下一张）、`立即同步 OneDrive`、`重新转码`（清本图缓存并重建） |
+| 操作 | 概览左上角不再显示 h1「概览」标题；常用操作区精简为三个短按钮（v1.8 体验优化）：`换一张`（主按钮，立即从本地照片换下一张，不同步；AJAX 触发，预览相框播放「新照片从右侧滑入、当前照片向左被挤走」动画：必须等新照片加载并 `decode()` 完成后才开始滑动，避免黑色块滑入；动画结束后无过渡复位并替换主图，旧图不会滑回）、`同步 OneDrive`（只同步新照片，不切换当前画面）、`暂停轮播`/`恢复轮播`（切换设置 `auto_refresh_paused`，默认 0；暂停时定时刷新直接跳过并记录 skipped，手动操作不受影响，概览「下次刷新」显示已暂停）；不提供「重新转码」按钮；**概览显示模型下方新增胶囊分段式摆放模式切换控件（v1.8 修正，替代原常用操作区下拉框）**：不过滤/横放/竖放三项带图标按钮，滑块胶囊指示器动画过渡 + 脉冲光环反馈，AJAX `POST /actions/placement-mode` 切换后概览预览相框按新模式播放旋转动画（保持与实际摆放一致）；若当前展示照片不符合新模式，服务端同步预选下一张符合条件照片并立即更新 `current_photo_id`，前端先瞬间切换预览照片，再开始旋转动画，后台按预选照片强制刷新（`forced_photo_id`，不重复选图；无可用照片走默认图兜底）；若当前照片支持新模式且生效渲染参数变化（如同时支持横放/竖放），不换图但立即按新模式参数重新渲染并刷屏（`run_redisplay`，`trigger=placement_mode`）；**切换照片立即更新当前照片（v1.8 修正）**：`切换展示`、`换下一张`、摆放模式切换触发刷新均在触发后立即更新 `current_photo_id` 与页面当前照片标记，不等水墨屏刷新完成 |
 | OneDrive 授权 | 显示授权状态（正常/已失效）、最后成功同步时间与错误摘要；**方式一（推荐）设备码一键授权**：点击生成验证码/授权链接，后台自动轮询完成授权并写入 `rclone.conf`、验证同步（未配置 Azure 应用时展示注册步骤）；方式二：粘贴 `rclone authorize "onedrive"` 输出的 token JSON（合并进现有 remote）；方式三：上传完整 `rclone.conf`；保存前校验格式、自动备份旧配置并设权限 600；保存后自动执行一次同步验证并更新状态；页面与日志均不回显 token |
 | 日志 | 按时间倒序展示最近日志（默认 300 行，可调），按级别筛选（INFO/WARN/ERROR），支持下载完整日志；自动刷新按钮 |
-| 设置 | 刷新间隔（默认 4 小时，≥1）、静音时段（默认 23:00–07:00）、选图模式（洗牌/纯随机）、自动同步开关、后台账号密码修改、默认图上传/更换、**相册目录（`rclone_source`）配置**、全部照片恢复默认调整、清空全部转码缓存 |
+| 设置 | 刷新间隔（默认 4 小时，≥1）、静音时段（默认 23:00–07:00）、选图模式（洗牌/纯随机）、**摆放模式（不过滤/横放/竖放，默认不过滤，v1.8；按 `photo_configs` 状态匹配过滤照片；「不过滤」不是物理方向而是默认兜底模式）**、自动同步开关、后台账号密码修改、默认图上传/更换、**相册目录（`rclone_source`）配置**、全部照片恢复默认调整、清空全部转码缓存；**OneDrive 自动备份（v1.8，FR-12）**：设置页显示备份文件路径、备份状态、上次备份/自动恢复时间与错误，提供「立即备份到 OneDrive」按钮；每次设置/照片调整/启用停用/上传或删除照片/WiFi/账号密码/默认图变更及同步成功后自动上传 `ievan-backup.json`；保存相册目录（目录变化或本地尚未初始化）后自动后台同步照片并恢复云端备份（§5.12）；概览页显示当前摆放模式；**切换摆放模式触发刷新（v1.8）**：保存设置时若摆放模式从其他模式切换为横放/竖放，且当前展示的照片未配置该状态，保存后立即后台触发一次强制刷新（`trigger=placement_mode`，`force=True`，不执行同步），预选下一张照片并立即更新 `current_photo_id`（概览预览瞬间换图），随后再播放相框旋转动画；后台刷新按预选照片强制展示（`forced_photo_id`，不重复选图），无可用照片则默认图兜底；若当前照片支持新模式且按新模式生效的渲染参数发生变化（如同时配置了横放/竖放），则不换图但立即触发重新渲染并刷屏（`run_redisplay`，`trigger=placement_mode`）；参数未变化（如仅切到不过滤且生效配置相同）则不触发；**统一切换接口与频繁切换优化（v1.8 修正）**：所有改变屏幕展示的入口（切换展示、换下一张、立即刷新、摆放模式切换、保存调整/恢复默认后的自动重刷）统一经由 `DisplaySwitchManager.submit(SwitchRequest)` 调度——提交时在提交锁内递增版本号并立即更新 `current_photo_id`（含换下一张/摆放模式换图的预选），任务进入单 worker 队列并做约 0.3 秒防抖合并，连续调用只保留并执行最新一次（旧排队任务被覆盖取消）；执行中的任务通过 `is_superseded` 回调检查版本：刷屏前过期则跳过刷屏，刷屏完成后过期则不覆盖 `current_photo_id`/展示计数并记 history `superseded`（同时更新 `displayed_photo_id` 记录实际刷屏照片），随后 worker 立即执行最新任务；刷新锁被其他进程占用时等待约 1 秒重试最新任务（最多约 2 分钟）；任务失败且无更新请求时把 `current_photo_id` 回退为 `displayed_photo_id`，保证后台当前照片与屏幕最终一致；水墨屏刷新约 12 秒且驱动不支持安全中断，正在刷屏的旧任务会先完成再补刷最新请求；前端 AJAX 用请求序号丢弃过期响应 |
 | 相册目录选择（v1.7） | 设置页「浏览 OneDrive 并选择目录」：调用 `rclone lsjson --dirs-only --max-depth 1` 逐级浏览 OneDrive 目录（面包屑 + 子目录列表 + 上/下一级），点击即把 `remote:path` 写回 `config/config.yaml` 的 `rclone_source`（保留其他键与注释，原子写入 600）；也可手动填写。路径校验拒绝 `..`、反斜杠与控制字符。授权失效或 rclone 缺失时页面给出明确错误提示 |
+| WiFi 配置（v1.8） | 顶部导航「WiFi」页：显示当前连接 SSID、助手状态、上次应用结果与附近扫描列表（可一键填入 SSID）；支持录入多个 WiFi（SSID、密码、优先级 0–999、隐藏网络）、编辑（密码留空保持不变）、删除（新增/编辑/删除后自动应用并尝试切换，页面不再提供手动重应用按钮，平时由定时器每约 60 秒自动检查切换；隐藏网络勾选项采用卡片式自定义复选框且高度与输入框一致，兜底热点启用开关改为表单顶部独立开关行（标题+说明+右侧 toggle），SSID/密码/等待时间在下方网格，保存/删除/添加/保存热点设置等操作按钮统一高度与宽度，附近 WiFi 列表按 SSID/信号/当前标记/按钮列对齐，页面模块顺序为当前状态→兜底热点→添加 WiFi→已录入 WiFi→附近的 WiFi）；已录入列表默认折叠为单行（SSID + 优先级 + 隐藏/当前标识），点击展开后才显示编辑表单与删除按钮；**兜底热点设置（v1.8）**：可配置启用开关、热点名称、热点密码（留空保持不变）、等待时间（1–120 分钟，默认 1），连续等待时间无可达已录入 WiFi 自动开启 `ievan-setup` 热点（默认密码 `20260913`），手机连接后访问 `http://10.42.0.1:8080` 配网；**热点模式下单网卡无法扫描附近 WiFi**，页面显示提示并改为手动填写 SSID；热点期间助手每约 180 秒短暂关闭热点探测已录入 WiFi，可达则自动切回并关闭热点、失败自动重开，后台保存 WiFi 后立即应用并切回、失败自动重开热点；SSID/密码/优先级/热点参数校验，重复 SSID 拒绝，密码不回显且不写入日志/审计；每次变更后台写入 `data/wifi.json`（含 `networks` 与 `ap`）并调用特权助手同步 NetworkManager（`ievan-wifi-*` 连接），由 `ievan-wifi-auto.timer` 每约 60 秒按可达网络与优先级自动切换；未安装助手时仍保存配置并提示运行 `deploy/setup_wifi_helper.py` |
 
+- **顶部提示条（v1.8 修正）**：flash 提示（含服务端重定向后的提示与前端 `showTopFlash()` 复用的动态提示）采用 fixed 悬浮层固定在内容区上方，不占用文档流，出现/消失不挤压页面内容；自动淡出移除（服务端提示约 4 秒，动态提示约 3.5 秒）。
 - 所有操作均记录操作日志（谁/何时/做了什么）。
 - 前端资源本地自带，不依赖公网 CDN（相框可能处于无外网环境）。
+- **刷屏类操作（立即刷新/换下一张/保存或恢复默认触发的自动重刷）由独立子进程执行**（v1.8，见 §5.6 GPIO 隔离），Web 常驻进程不直接持有屏幕 GPIO；操作结果通过任务状态回显到页面。
+- **同步 OneDrive 异步任务（v1.8 补充，2026-12-22）**：概览与照片库的「同步 OneDrive」表单带 `data-sync-form`，前端 JS 以 AJAX（`X-Requested-With: fetch`）提交并阻止页面跳转；请求立即入队后台执行（不受页面导航/刷新影响），按钮显示转圈「同步中…」、已用时秒数（等待锁时显示「等待刷新完成…」）并禁用，前端轮询 `GET /actions/sync-jobs/<job_id>`（状态 `queued/running/done/failed` 与 `message/category/started_at`），完成后显示顶部提示条（成功/警告/错误）；同一时刻重复点击复用正在运行的同步任务；若文件锁被刷新/备份占用，任务会等待并每秒重试（提示「等待当前刷新任务完成后再同步…」，最多约 10 分钟）；**页面刷新恢复进度**：页面加载时前端调用 `GET /actions/sync-current`，若存在 `queued/running` 同步任务则自动恢复按钮进度显示并继续轮询该任务，顶部提示「正在同步 OneDrive…」；无 JS 表单提交保留原有后台执行 + 重定向兜底。
 
 ### 5.8 FR-8 日志
 
@@ -349,8 +373,14 @@
 | 照片目录为空 / 全部停用 | 显示默认图并记日志；不崩溃 |
 | 单张转码失败 | 自动跳到下一张候选并记录错误 |
 | 刷屏失败 | 重试 1 次；仍失败记录错误；下一次定时任务继续 |
+| 刷屏报 `GPIO busy`（GPIO 被其他进程占用） | Web 刷新动作改为独立子进程执行/刷屏后释放 GPIO（v1.8）；若仍失败记录错误并释放锁，不影响下一次定时任务 |
+| 大图解码内存不足（OOM） | 按 §5.2 内存约束处理：入库只读文件头、缩略图 draft 解码、渲染单份像素，避免整图多拷贝 |
 | 刷新中遇到并发请求 | 文件锁排队/直接返回「正在刷新」 |
+| 手动「同步 OneDrive」 | AJAX 提交后后台独立任务继续执行，不因页面跳转/刷新而取消；前端轮询任务状态；锁被刷新占用时等待并每秒重试（最多约 10 分钟），超时返回 warning「正在刷新，请稍后再试」 |
+| 照片库上传照片 | 校验格式/大小/文件名 → 获取同步/刷新文件锁（锁忙则提示稍后再试）→ 检查 OneDrive 与本地同名（拒绝覆盖）→ 先 `rclone copyto` 上传 OneDrive，成功后移入 `photos/` 增量入库并记审计/更新备份；上传失败或本地入库失败时给出提示，不留下临时文件（已上传 OneDrive 但本地入库失败时下次同步自动补回） |
+| 照片库删除照片 | AJAX 删除请求立即入队（202 + job_id）不拦截，后台单工作者 FIFO 串行处理；同步/刷新/备份占用文件锁时等待锁释放后继续（阶段提示排队/等锁/删除中）→ 先 `rclone deletefile` 删除 OneDrive 远端文件（远端已不存在视为成功），失败则本地完全不动并标记任务 failed；成功后清理本地文件、数据库记录/配置、无引用归档与缓存/缩略图并记审计；若删的是当前照片则通过统一切换接口换下一张（无可用照片走默认图兜底）；队列空闲后触发一次备份上传；前端轮询任务状态无刷新移除卡片/更新计数，失败恢复卡片 |
 | 断电重启 | 屏幕保持旧图；时间由 RTC/NTP 恢复；队列状态从 SQLite 恢复 |
+| SD 卡损坏 / 重刷系统 | 重刷并部署后重新完成 OneDrive 授权并选择相册目录（或目录已配置后授权），首次同步成功自动下载 `ievan-backup.json` 恢复运行配置、后台账号、WiFi、默认图与全部照片的启用/调整参数；照片按 `rel_path + content_hash` 匹配，id 变化不受影响；备份读取/上传失败不影响同步与轮播 |
 | Web 后台读取电量失败 | 显示 N/A 并记日志，不影响其他功能 |
 
 ### 5.10 FR-10 安全
@@ -362,21 +392,70 @@
 
 ### 5.11 FR-11 非破坏性编辑与原图归档
 
-**原则：编辑永远不破坏原图；删除只跟随 OneDrive（唯一事实源）。**
+**原则：编辑永远不破坏原图；删除只跟随 OneDrive（唯一事实源），且必须先确认 OneDrive 远端删除成功后才清理本地。**
 
 - `archive/` 原图归档：每张成功入库的原图按内容哈希（`sha256`）原样保存一份，只读：
   - 旋转、裁剪、缩放、启用/停用、清空缓存、同步失败等操作**永远不会**修改或删除归档中的原图；
-  - 只有「OneDrive 端删除/改名且同步成功」才会清理对应归档（按 `content_hash` 引用计数，仍被其他照片引用时保留）；
+  - 只有「OneDrive 端删除/改名且同步成功」或「后台删除功能已确认从 OneDrive 删除成功（FR-13）」才会清理对应归档（按 `content_hash` 引用计数，仍被其他照片引用时保留）；
   - 同一张照片重复下载按哈希去重，不重复占用空间。
-- `photos/` 拉取区由 rclone sync 维护（镜像 OneDrive），应用自身只读；后台不直接改动它。
+- `photos/` 拉取区常规由 rclone sync 维护（镜像 OneDrive）；后台上传/删除照片时在共享文件锁内通过 rclone 显式写 OneDrive（先远端成功、后本地变更），不改变单向镜像同步的基本模型（§5.13）。
 - 旋转、缩放、裁剪位置、启用/停用全部只存 SQLite 参数：
   - 不生成「已修改的原图」，不覆盖任何原文件；
   - 任何调整都能通过「恢复默认」还原到初始渲染；
-  - 同一 `rel_path` 内容更新或 OneDrive 改名后，按新照片入库，参数回到默认。
+  - 同一 `rel_path` 内容更新或 OneDrive 改名后，按新照片入库，参数回到默认。**同名文件内容更新（v1.8 补充，2026-12-23）**：同步按 `rel_path` 检测内容哈希变化并替换归档/重置裁剪参数；照片库缩略图与调整页普通预览 URL 附带内容哈希版本参数（`?v=<content_hash前12位>`）避免浏览器缓存旧图；若被更新的正是当前显示照片，同步完成后自动提交 `redisplay`（`trigger=sync`）按新内容刷屏，并使照片库同步提示当前照片正在重刷；若当前显示照片已被源端删除，同步后清空 `current_photo_id` 并提交 `next`（`trigger=sync`）立即切换到其他启用照片（无可用照片时走默认图兜底），同步提示当前照片已被移除并正在切换。
 - `cache/` 转码缓存是纯派生物：随时可整体清空，下次按需从 `archive/` 重建；不丢失设置（在数据库）与原始数据。
-- 后台不提供删除原图的功能；需要**暂时隐藏**照片用「停用」（可一键重新启用）；需要**真正删除**某张照片时，在 OneDrive 相册文件夹删除它，相框下次同步成功后自动从本地清除（无开关、默认行为）。
+- 后台照片库提供上传与删除（v1.8 补充，FR-13）：需要**暂时隐藏**照片用「停用」（可一键重新启用）；**停用当前显示照片（v1.8 补充，2026-12-23）**：更新启用状态后若 `current_photo_id` 正是该照片，立即通过统一切换接口提交 `next`（`trigger=next`）预选下一张启用照片并后台刷屏，无可用照片时走默认图兜底；停用非当前照片不触发刷屏；「删除」会先从 OneDrive 相册删除文件（二次确认、不可撤销），确认成功后才清理本地原图、记录、归档、缓存与缩略图；也可继续直接在 OneDrive 相册中增删，相框下次同步成功后自动更新（无开关、默认行为）。
 - 数据库轻量备份：每次同步/刷新后（或每日）备份 SQLite 到 `data/backups/photoframe-YYYYMMDD.db`，保留最近 7 份，防止误操作丢失裁剪/统计参数。
-- 验收：编辑类操作后归档原图内容与哈希保持不变（AC-11）；OneDrive 删除后同步成功会清理本地（AC-12）。
+- 验收：编辑类操作后归档原图内容与哈希保持不变（AC-11）；OneDrive 删除后同步成功会清理本地（AC-12）；后台上传/删除正确写回 OneDrive 且失败时不破坏本地（AC-17）。
+
+### 5.12 FR-12 OneDrive 配置备份、自动恢复与导入导出（v1.8，备份格式 v2）
+
+目标：SD 卡损坏或重刷系统后，只需重新授权 OneDrive 并设置相册目录，其余运行配置与照片设置自动恢复；也支持导出备份文件自行保管，并在需要时导入恢复（导入可同时恢复 rclone 授权，无需重新授权）。
+
+- **备份文件**：保存在 OneDrive 相册目录根下 `ievan-backup.json`（通过 `rclone copyto` 单独上传/下载；不属于图片扩展名，`rclone sync` 的图片过滤规则不会把它拉入 `photos/`，相册扫描也会忽略）。备份失败只记日志/状态，不影响同步、刷新与后台操作。
+- **备份内容**：
+  - 后台设置：`refresh_interval_hours`、`quiet_start`、`quiet_end`、`selection_mode`、`placement_mode`、`auto_refresh_paused`、`auto_sync`、`default_image`；
+  - 管理员用户名与密码哈希（恢复后下次登录使用原账号密码）；
+  - WiFi 列表（SSID/密码/优先级/隐藏）与兜底热点配置；
+  - `config.yaml` 中可跨重刷恢复的项：`sync_timeout`、`oauth_client_id`、`oauth_client_secret`、`oauth_tenant`、`ina219_address`、`ina219_bus`；**不自动恢复** `rclone_source`（保留重刷后新选择的目录；仅手动导入时恢复）、`rclone_bin`/`rclone_config`（设备路径）、`display_mode`（部署脚本按硬件写入）；
+  - `rclone` 段：`source`（相册目录）、`remote`（remote 名称）与当前 `rclone.conf` 全文（含 OneDrive 授权 token；读取时统一换行符，限制 256KB）；
+  - 默认图（zlib+base64 内嵌，恢复时校验为合法 800×480 六色 BMP）；
+  - 全部照片的 `rel_path`、`content_hash`、启用状态与横放/竖放两套调整参数（`rotation/zoom/center_x/center_y`）。
+- **从 OneDrive 自动恢复不使用旧 token**：`apply_backup_payload(..., restore_rclone=False)` 绝不写入备份里的 `rclone.conf`/token，也不覆盖当前已配置的 `rclone_source`（仅当前为空时补写），始终沿用当前有效授权；恢复后上传最新备份时会把当前有效 rclone 配置写回云端备份。
+- **导出 / 导入备份（用户自行管理）**：
+  - 导出：`GET /settings/backup/export` 下载当前完整备份（文件名 `ievan-backup-YYYYMMDD-HHMMSS.json`，含 rclone 配置与 token）；设置页提供「导出备份文件」按钮，不依赖 OneDrive 是否可用。
+  - 导入：`POST /settings/backup/import` 上传 `ievan-backup*.json`（≤10MB，校验 format/version）；`restore_rclone=True` 恢复 `rclone.conf`（校验 `[remote]` 为 onedrive 且 token 合法，旧配置备份为 `.bak`，权限 600）与 `rclone_source`，随后自动执行一次照片同步（`backup_after_sync=False`，避免未恢复完照片参数就覆盖云端备份），再按 `rel_path + content_hash` 二次套用照片参数并上传最新备份；设置页显示「上次导入备份」时间与摘要。
+  - 导入会覆盖当前运行配置、照片设置与 rclone 授权，界面二次确认；导入成功后 `backup_initialized` 置真，后续以本地为准。
+- **自动上传**：每次成功同步后，若本地快照与远端备份内容不同（忽略时间戳）则上传；Web 后台每次修改设置、摆放模式、暂停状态、照片调整/恢复默认/清除配置/启用停用、照片上传/删除、默认图、账号密码、WiFi/热点后异步触发上传（合并短时间内的多次变更，与刷新共用文件锁，锁忙时短暂重试，超时则等下次同步补传）；设置页提供「立即备份到 OneDrive」手动触发。
+- **自动恢复**：数据库状态 `backup_initialized` 不存在（重刷后的全新数据库）且远端存在有效备份时，在首次同步成功并完成照片入库后自动应用备份；恢复发生在选图/转码之前，因此恢复后的摆放模式与照片参数立即生效。若本地已有初始化标记，则以本地为准（远端旧备份不会覆盖本地新配置），仅按需上传最新备份。远端无备份时标记初始化并上传当前配置；远端备份损坏/无法解析时记录 `backup_last_error` 且不覆盖远端文件，等待人工处理。
+- **触发时机**：`run_sync` / 定时刷新（自动同步开启）/ 授权后自动验证同步 / 保存相册目录（目录变化或本地尚未初始化时自动后台同步）都会走同一套恢复与上传逻辑；`photoframe sync` CLI 同样生效。
+- **照片匹配**：优先按 `rel_path` 匹配且要求 `content_hash` 一致，否则按 `content_hash` 匹配；OneDrive 端内容已变化或照片已删除的条目不应用并计入跳过，避免把旧参数套到新照片上。
+- **安全**：备份文件含 WiFi 密码、后台密码哈希、OAuth 应用配置与 OneDrive 授权 token，仅存放在用户私有 OneDrive 相册目录；界面提示不要公开分享相册目录或导出的备份文件。rclone 配置恢复时校验 token 格式且不写日志；临时文件与 rclone.conf 权限 600。
+
+### 5.13 FR-13 照片库上传与删除（同步 OneDrive，v1.8 补充）
+
+目标：在后台照片库直接上传或删除照片，并同步修改 OneDrive 相册目录；继续与 OneDrive 人工增删兼容（外部在 OneDrive 增删仍由下次同步镜像处理）。
+
+- **同步与锁**：所有写 OneDrive 的操作和 `rclone sync`、刷新共用同一把文件锁（`FileLock(paths.lock_path)`），锁被占用时立即返回提示“正在刷新或同步 OneDrive，请稍后再试”，不排队阻塞；写操作先远端、后本地，避免下次单向镜像同步删除本地新文件或重新拉回已删文件。
+- **上传（`POST /photos/upload`，登录 + CSRF，multipart 字段 `photo`）**：
+  - 仅接受根目录单张图片：扩展名限 `jpg/jpeg/png/heic/heif`（与 FR-2 一致），单文件 1 字节–50MB，且用 `image_dimensions` 校验可解码；文件名只保留末级名称，拒绝隐藏/临时文件、路径穿越、控制字符。
+  - 同名保护：本地数据库/照片文件已存在则拒绝；通过 `rclone lsjson --stat` 检查 OneDrive 远端同名文件，已存在则拒绝覆盖，提示重命名后再上传（不自动改名）。
+  - 流程：保存到 `data/` 下隐藏临时文件 → 校验大小与图片 → 获取文件锁 → 再次检查本地同名 → 调用 `rclone copyto <临时文件> <remote:相册/文件名> --config ...`（超时取 `min(sync_timeout, 300)`）→ 成功后移入 `photos/<文件名>`（同盘 `os.replace`）→ 仅对该文件增量扫描入库 `scan_library(..., cleanup_missing=False, only_rel=文件名)` 生成归档/记录 → 记审计 `photo_upload` → 释放锁后触发一次备份上传。
+  - 失败处理：格式/大小/解码/同名/锁忙/OneDrive 上传失败均不改动本地照片库并清理临时文件；若 OneDrive 已上传成功但本地入库失败，提示“已上传到 OneDrive，但本地入库失败；下次同步会自动补回”，云端文件保留。
+- **删除（`POST /photos/<int:photo_id>/delete`，登录 + CSRF + 前端二次确认）**：
+  - 未配置 `rclone_source` 时拒绝删除并提示先配置相册目录；照片不存在返回 404。
+  - 流程：获取文件锁 → 调用 `rclone deletefile <remote:相册/rel_path> --config ...`；远端不存在（rclone 退出码 3/4 或 stderr 含 not found 特征）视为已删除成功；其他错误（网络/授权/权限等）不修改本地，提示失败原因。
+  - 远端删除成功后：调用 `remove_local_photo` 删除本地 `photos/<rel_path>`、数据库记录与横放/竖放配置；仅当该 `content_hash` 不再被其他照片引用时清理 `archive/` 归档、转码缓存与 `data/thumbs/<hash>_*` 缩略图（重复内容共享归档则保留）；记审计 `photo_delete`。
+  - 当前显示照片被删除：先将 `current_photo_id` 置空，释放锁后通过统一切换接口提交 `next`（`trigger=photo_delete`）立即预选下一张启用照片并后台刷屏；无可用照片时走默认图兜底。删除非当前照片不改当前展示。
+  - 远端删除失败时本地照片、归档、数据库与当前显示均保持不变，可稍后重试。
+- **备份联动**：上传/删除成功后释放锁再异步触发 `_schedule_backup()`，使 `ievan-backup.json` 中的照片列表与参数保持最新；同步失败/备份失败不影响主操作结果。
+- **界面交互（v1.8 调整）**：
+  - 照片卡片去掉独立「调整」按钮（点击缩略图进入调整页与其功能相同），按钮行仅保留「切换」「停用/启用」「删除」。
+  - 上传区隐藏原生文件选择控件，只显示「上传照片」按钮；点击触发隐藏 `<input type="file">` 选择文件，选中后自动提交表单，按钮显示转圈「上传中…」并禁用，提示文字显示正在上传的文件名。隐藏控件同时使用 `hidden` 属性与 `.upload-bar input[type="file"] { display: none; }`（因基础样式为 `input[type="file"]` 设置了 `display: block`，仅靠 `hidden` 属性会被覆盖而仍显示原生选择器）。
+  - 上传区同时提供「同步 OneDrive」按钮（`POST /actions/sync`）：表单携带站内安全的 `next`（当前照片库筛选与页码），触发同步后重定向回照片库并在顶部显示同步结果提示；未配置相册目录的警告也返回照片库；`next` 仅允许以 `/` 开头、非 `//`、不含 CR/LF 的站内路径，否则回退概览；未携带 `next` 时仍返回概览，保持原有行为。
+  - 点击「删除」后先弹二次确认；确认后禁用卡片内所有按钮并在整张卡片上覆盖半透明遮罩（`.photo-card-overlay`），居中显示较大的转圈与「删除中…」，不替换按钮文案、不改变按钮宽度，避免按钮被挤到下一排；`form.dataset.submitting` 防止重复提交。
+  - **删除任务队列与无刷新连续删除（v1.8 调整）**：删除表单通过 `fetch` 提交并带 `X-Requested-With: fetch`；服务端校验照片存在且已配置相册目录后**立即入队并返回 202 JSON**（`ok:true, queued:true, job_id, photo_id, status:"queued", message`），不等待、不因同步/刷新/备份占用文件锁而拦截；同一照片已有排队/执行中任务时返回已有 `job_id` 避免重复删除。后台单个 `photo-delete-worker` 线程按 FIFO 串行执行任务：遇到文件锁被占用时每 0.5s 重试等待并更新阶段（`phase`: `waiting_lock` → `deleting`），而不是失败返回；执行 `rclone deletefile` 远端删除成功后再清理本地记录/配置/归档/缓存/缩略图、记录审计（带入队时用户名），若删的是当前照片则通过统一切换接口换下一张。前端收到 `job_id` 后轮询 `GET /photos/delete-jobs/<job_id>`：排队/等锁/删除中分别更新卡片遮罩文案（「排队中…」「等待同步/备份完成…」「删除中…」）；`status:done` 时从 DOM 移除该卡片、更新工具栏「全部/已启用/已停用」计数与筛选摘要、顶部提示成功，**不整页刷新、不重置滚动位置与页码**，可连续删除多张；`status:failed` 或接口错误时隐藏遮罩、恢复卡片按钮原可用状态（保留原本 disabled 的按钮）并顶部提示错误；若删除导致页码越界（如最后一页最后一张）才跳转到服务端返回的有效页码；当前页删空时显示“当前筛选下暂无照片”。队列空闲后才异步触发一次备份上传，避免连续删除被备份上传阻塞；任务状态仅保留最近 50 个已完成/失败记录；兼容无 JS 的普通表单提交（保持同步执行兜底，仍 flash + 重定向）。
+- **验收**：AC-17。
 
 ---
 
@@ -393,15 +472,26 @@ CREATE TABLE photos (
   width         INTEGER,
   height        INTEGER,
   enabled       INTEGER NOT NULL DEFAULT 1,
-  is_custom_crop INTEGER NOT NULL DEFAULT 0,
-  rotation      REAL NOT NULL DEFAULT 0,   -- 顺时针角度 0–359.9
-  zoom          REAL NOT NULL DEFAULT 1.0,
-  center_x      REAL NOT NULL DEFAULT 0.5,
-  center_y      REAL NOT NULL DEFAULT 0.5,
   shown_count   INTEGER NOT NULL DEFAULT 0,
   last_shown_at TEXT,
   added_at      TEXT NOT NULL
 );
+
+-- 照片摆放状态配置（每张照片每个状态最多一条，横放/竖放两套配置可共存）
+CREATE TABLE photo_configs (
+  photo_id            INTEGER NOT NULL,
+  state               TEXT NOT NULL,       -- horizontal（横放）| vertical（竖放）
+  rotation            REAL NOT NULL DEFAULT 0,   -- 顺时针角度 0–359.9
+  zoom                REAL NOT NULL DEFAULT 1.0, -- 1.0–4.0
+  center_x            REAL NOT NULL DEFAULT 0.5,
+  center_y            REAL NOT NULL DEFAULT 0.5,
+  updated_at          TEXT NOT NULL,
+  PRIMARY KEY (photo_id, state)
+);
+-- 旧库迁移：旧版 photos 表上的 rotation/zoom/center_x/center_y/is_custom_crop/placement
+-- 在首次打开时迁移到 photo_configs（placement 对应的状态或自定义参数→horizontal；旧 preview_orientation 不再使用），随后旧列清回默认并标记
+-- settings.photo_configs_migrated=1，不会重复迁移；旧版遗留的 general 配置行一次性迁为 horizontal
+-- （已有 horizontal 则删除 general），并标记 settings.photo_configs_general_removed=1。
 
 -- 展示历史
 CREATE TABLE history (
@@ -429,8 +519,9 @@ CREATE TABLE settings (
   value TEXT NOT NULL
 );
 -- refresh_interval_hours=4, quiet_start="23:00", quiet_end="07:00",
--- selection_mode="shuffle", auto_sync="1", default_image="default.bmp",
--- admin_username, admin_password_hash
+-- selection_mode="shuffle", placement_mode="any"（any|horizontal|vertical）,
+-- auto_sync="1", default_image="default.bmp",
+-- admin_username, admin_password_hash, photo_configs_migrated
 
 -- 操作审计（可选复用 history/独立表）
 CREATE TABLE audit_log (
@@ -465,7 +556,9 @@ record_state_and_history(photo, trigger="schedule")
 ### 7.2 洗牌轮播（Shuffle Bag）
 
 ```
-enabled_ids = 所有 enabled=1 的 photo.id
+enabled_ids = 所有 enabled=1 且适用当前摆放模式（placement_mode）的 photo.id
+               states(photo) = photo_configs 中该照片已配置的状态集合
+               any=全部；horizontal=含 horizontal；vertical=含 vertical
 bag = read_state_json("bag") ∩ enabled_ids
 if bag is empty:
     bag = shuffle(enabled_ids)
@@ -474,6 +567,11 @@ if bag is empty:
 photo_id = bag.pop(0)
 last_shown_id = photo_id
 save_state(bag, last_shown_id, current_photo_id=photo_id)
+
+# 转码参数按摆放模式取对应状态配置：
+#   horizontal: horizontal（缺失用默认参数，仅用于手动切换展示）；
+#   vertical: vertical（缺失用默认参数）；
+#   any: horizontal → vertical → 默认
 ```
 
 新照片入库时随机插入当前 bag；停用的照片在下次读取时过滤掉（照片记录与原图不删除）。
@@ -564,6 +662,9 @@ WantedBy=timers.target
 - 定时器文件名必须与被触发的服务同名（`photoframe-refresh.timer` → `photoframe-refresh.service`）；命名为 `photoframe.timer` 会因找不到 `photoframe.service` 而启动失败。
 
 - `OnCalendar=00/4:00:00` 即 00/04/08/12/16/20 点整；`Persistent=false` 确保关机错过的触发点不补刷。
+- **按刷新间隔调度（v1.8 补充，2026-12-22）**：systemd timer 为 root 单元且固定 4 小时，无法反映后台 `refresh_interval_hours` 设置；因此在 `renge` 用户 crontab 增加每小时触发（与 Tailscale 启动项并存）：
+  `0 * * * * cd /opt/photoframe && PHOTOFRAME_HOME=/opt/photoframe /opt/photoframe/venv/bin/photoframe refresh >> /opt/photoframe/logs/cron-refresh.log 2>&1 # ievan-refresh`
+  该任务与 systemd timer 都调用同一 CLI `photoframe refresh`，由程序内的静音/暂停/到期判断（§5.5）决定是否真正同步与刷屏，并用刷新文件锁互斥。systemd timer 保留作为兜底；定时任务失败或超过 `TimeoutStartSec=600` 被中断后，下一小时的 cron 会因未到期判断而自动重试。
 - 后台「立即刷新」按钮通过调用同一套 CLI 入口实现（加锁互斥）。
 
 ### 8.3 首次部署步骤（概要）
@@ -571,10 +672,11 @@ WantedBy=timers.target
 1. 读卡器到位 → 电脑烧录 Raspberry Pi OS Lite 64-bit，Imager 预配置：主机名 `ievan`、2.4G Wi-Fi、SSH、用户名密码、时区 Asia/Shanghai；改 `config.txt` / `cmdline.txt`（§3.3）。
 2. 插卡上电 → 串口确认启动日志 / `ping ievan.local`。
 3. SSH 登录 → 安装依赖、部署 `/opt/photoframe`。推荐先在开发 PC 运行一次 `python deploy/setup_ssh_key.py`（生成 `~/.ssh/id_ed25519_ievan` 并在终端输入一次 SSH 密码安装公钥到相框 `~/.ssh/authorized_keys`），之后 `python deploy/deploy_to_frame.py --host 192.168.3.6 --user renge` 即可免密部署（密钥认证优先，失败才提示密码；自动完成：必要时升级官方最新 rclone → 上传代码 → 更新 config.yaml（rclone_bin/rclone_source/ina219_address）→ 安装 smbus2 → 重启 Web 服务 → 校验 `/photos` 已为 302 → 同步 → 刷屏；全过程写入 `deploy/last_deploy.log`）。
-4. 配置 rclone OneDrive：按 §8.4 注册 Azure 应用并在 Web 后台「OneDrive 授权」页完成设备码一键授权（或在电脑上 `rclone authorize "onedrive"` 后粘贴 token JSON / 拷贝 `rclone.conf`），并在后台「设置 → 浏览 OneDrive 并选择目录」选定相册目录（如 `onedrive:i颖`），验证首次 `photoframe sync`。
-5. 手动跑 `photoframe refresh --force` 验证刷屏。
-6. 启用 `photoframe-web.service` 与 `photoframe-refresh.timer`；浏览器打开 `http://ievan.local:8080` 验收。
-7. （可选）安装 Tailscale 实现外网访问后台与 SSH。
+4. （可选）多 WiFi 管理与兜底热点：在开发 PC 运行一次 `python deploy/setup_wifi_helper.py`（提示输入一次相框登录/sudo 密码），安装 root 包装脚本 `/usr/local/sbin/ievan-wifi`、助手本体 `/opt/photoframe/ievan-wifi`（归 renge，后续部署自动更新）、免密 sudoers 与 `ievan-wifi-auto.timer`；之后可在后台「WiFi」页录入多个 WiFi 并按可达网络自动切换，以及配置兜底热点（§3.3.1、§5.7）。
+5. 配置 rclone OneDrive：按 §8.4 注册 Azure 应用并在 Web 后台「OneDrive 授权」页完成设备码一键授权（或在电脑上 `rclone authorize "onedrive"` 后粘贴 token JSON / 拷贝 `rclone.conf`），并在后台「设置 → 浏览 OneDrive 并选择目录」选定相册目录（如 `onedrive:i颖`），验证首次 `photoframe sync`。
+6. 手动跑 `photoframe refresh --force` 验证刷屏。
+7. 启用 `photoframe-web.service` 与 `photoframe-refresh.timer`；在 `renge` 用户 crontab 添加每小时刷新触发项（见 §8.2，使 `refresh_interval_hours` 设置生效）；浏览器打开 `http://ievan.local:8080` 验收。
+8. （可选）安装 Tailscale 实现外网访问后台与 SSH。
 
 ### 8.4 OneDrive 应用注册与授权配置（设备码一键授权，推荐）
 
@@ -613,11 +715,11 @@ oauth_client_id: "你的应用程序(客户端)ID"
 oauth_tenant: consumers       # 个人版 OneDrive 用 consumers（仅个人账号）；工作/学校账号用 organizations 或具体租户 ID；通用用 common
 # oauth_client_secret: 留空或删除本行（公共客户端；填写则按机密客户端模式，secret 会过期）
 
-rclone_bin: /usr/bin/rclone   # 建议使用官方最新版（见 §8.4.6：Debian 自带 rclone 1.60 下载个人版 OneDrive 会 401）
+rclone_bin: "/opt/photoframe/bin/rclone"   # 官方最新版（v1.76.1，无需 sudo 安装；见 §8.4.6：Debian 自带 rclone 1.60 下载个人版 OneDrive 会 401）
 rclone_source: "onedrive:i颖"  # 相册目录：可在 Web 后台「设置 → 浏览 OneDrive 并选择目录」直接选
 rclone_config: /home/renge/.config/rclone/rclone.conf   # 相框；Windows 本机测试填本机路径
 display_mode: epd             # PC 模拟填 sim
-sync_timeout: 300
+sync_timeout: 3600            # 默认 300 秒；大相册/慢网络调大（2026-12-18 相框实机配置）
 ina219_address: "0x43"        # 电量计 INA219 的 I²C 地址（PhotoPainter B 实测 0x43，非 0x40）
 ```
 
@@ -659,8 +761,75 @@ ina219_address: "0x43"        # 电量计 INA219 的 I²C 地址（PhotoPainter 
 | 授权成功但同步验证失败（rclone 未安装/路径错/`rclone_source` 未配置） | token 已保存；修复 `rclone_bin`/`rclone_source`/`rclone_config` 后再次同步即可 |
 | 验证码过期/被拒绝 | 回到授权页重新「生成授权验证码」 |
 | 浏览器一直提示「代码已过期」（但重新生成后立刻输入仍如此） | 实际是同意环节失败：检查是否申请了个人账号不支持的 `Sites.Read.All`（会返回 `server_error`），或浏览器旧页面缓存；用无痕窗口重试，或改用授权码 + PKCE 链接（`http://localhost:53682` 回调） |
-| 授权成功、能列出目录（`rclone lsd` / `about` 正常），但下载文件报 `unauthenticated: Unauthenticated`（HTTP 401，内容主机 `my.microsoftpersonalcontent.com`） | Debian 自带的 rclone 1.60.1-DEV 过旧，跳转下载时仍携带 `Authorization` 头被拒；安装官方最新版 arm64 构建到 `/usr/local/bin/rclone`（`downloads.rclone.org/rclone-current-linux-arm64.zip`），并确认 `rclone_bin` 指向新版 |
+| 授权成功、能列出目录（`rclone lsd` / `about` 正常），但下载文件报 `unauthenticated: Unauthenticated`（HTTP 401，内容主机 `my.microsoftpersonalcontent.com`） | Debian 自带的 rclone 1.60.1-DEV 过旧，跳转下载时仍携带 `Authorization` 头被拒；安装官方最新版 arm64 构建到 `/opt/photoframe/bin/rclone`（`downloads.rclone.org/rclone-current-linux-arm64.zip`，无需 sudo），并确认 `rclone_bin` 指向新版 |
+| 同步/刷新报 `AADSTS7000215: Invalid client secret provided`（`oauth2: "invalid_client"`） | 公共客户端模式不应携带 `client_secret`，多为 `rclone.conf` 中残留旧 secret 所致；删除 `[onedrive]` 中的 `client_secret` 行（或后台重新设备码授权，`update_device_auth` 会在 `oauth_client_secret` 为空时自动移除该字段），再执行同步 |
 | 同步把大量视频/大文件拉下来撑爆 TF 卡 | 确认 `rclone_source` 指向的是照片目录；`build_sync_command` 已限制仅同步 jpg/jpeg/png/heic/heif 且单文件 ≤50MB |
+
+### 8.5 设备端实机排障与验证记录（2026-12-18）
+
+**排障对照**
+
+| 现象 | 原因与处理 |
+|---|---|
+| 同步/入库时进程被杀，`dmesg` 出现 `Out of memory: Killed process ... (photoframe)` | 26MP 照片整图解码 + EXIF 转置拷贝使 512MB 内存设备 OOM（Web 常驻还占约 40MB）；已按 §5.2 内存约束优化（入库只读文件头、缩略图 draft、解码去多余拷贝），重新部署后 9 张照片入库与刷屏均正常 |
+| Web 后台触发过刷新/换图后，定时任务或 CLI 刷屏报 `lgpio.error: 'GPIO busy'`（`gpiozero` 申请 GPIO 失败） | Web 常驻进程在进程内刷屏后一直持有 GPIO；按 §5.6 GPIO 隔离要求改为独立子进程/显式释放（v1.8） |
+| 定时刷新报 `跳过: 正在刷新` | 定时刷新任务正持有 `refresh.lock`；同步/部署脚本检测到该输出后应等待重试（`deploy/deploy_to_frame.py` 已支持最多 10 次重试） |
+| 刷屏后看屏幕像「没变化」或相机拍到一片黑 | 水墨屏断电保持旧图且不发光：先看日志「墨水屏刷屏完成」与缓存 BMP 是否对应目标照片；相机拍摄时注意自动曝光（OpenCV 快速抓帧可能欠曝，可用 ffmpeg dshow 抓帧确认），必要时在后台调整并保存当前显示照片（会自动重刷）后用亮色照片对比验证 |
+| 已配置 `rclone_source: onedrive:i颖` 但同步仍走旧目录 | 旧定时任务进程可能仍使用启动时读取的旧配置；更新 `config/config.yaml` 后重启 Web 服务并等待当前刷新结束再同步 |
+
+**实机验证结果（2026-12-18，`192.168.3.6`，`renge`，SSH 密钥认证）**
+
+- rclone v1.76.1 安装于 `/opt/photoframe/bin/rclone`；`rclone.conf` 已移除失效 `client_secret`，`rclone lsd onedrive:` 正常；`onedrive:i颖` 同步 9 张照片（6 JPG + 2 HEIC + 1 PNG，约 78MB），全部入库（id 1–9），归档与缩略图正常。
+- 刷屏：`refresh --force` 显示照片 id=3 成功；后台「换下一张」显示 `IMG_20261205_221523.heic` 成功；后台「仅重刷当前图（id=3）」后相机实拍确认六色画面正常。
+- Web 后台：`/login` 200，登录后 `/`、`/photos`、`/logs`、`/settings`、`/settings/folders`、`/auth`、`/logs/download`、`/photos/<id>` 及缩略图/预览均 200；概览显示电池电压约 4.09V（INA219 `0x43`）、可用空间约 52.9GB、运行时长正常；DB 备份 `data/backups/photoframe-20261218.db` 已生成。
+- 部署脚本 `deploy/deploy_to_frame.py`：密钥认证免密部署、rclone 升级到 `/opt/photoframe/bin/rclone`（无需 sudo）、代码包排除 `__pycache__`、Web 重启后轮询 `/login`、同步遇锁自动重试、最后 `refresh --force` 验证。
+
+### 8.6 PC 端 SD 卡安装器与首次启动自动配置环境（规划中，暂不实现）
+
+> 2026-12-21 与用户确认方向：**不打包 venv/Python 环境**（避免 ABI 与体积问题），改由树莓派首次启动后联网自动安装环境；考虑到国内网络下载容易失败，安装过程必须**持续重试直到成功**，全程尽量不依赖控制台/SSH。本节仅记录设计，暂不实现代码与脚本。
+
+**目标**：烧录 Raspberry Pi OS 后 SD 卡仍在电脑上时，运行 PC 端安装器写入很小的代码/脚本载荷与首次启动触发；插回相框首次开机后自动联网配置完整环境并启动服务；用户只需打开网页（导入备份或完成授权）即可使用。
+
+**组成**
+
+1. **PC 端安装器（规划 `deploy/install_sd.py`）**
+   - 只向 SD 卡可见的 FAT32 boot 分区写入：项目代码包、`deploy/` 下的 systemd 单元、`ievan-wifi` 助手、默认 `config.yaml` 模板、`firstrun.sh` 与 provisioning 脚本；**不打包 venv / Python 依赖 / rclone**。
+   - 修改 boot 分区 `config.txt`（`dtparam=spi=on` 等）与 `cmdline.txt`（`console=serial0,115200`，并写入 Raspberry Pi OS 的 `firstrun`/`systemd.run` 首次启动触发）。
+   - 无需 WSL/Linux、无需写 ext4 根分区；可选让用户填写 WiFi（或依赖 Raspberry Pi Imager 烧录时预配置）与是否同时放入导出的 `ievan-backup.json`。
+2. **`firstrun.sh`（首次启动以 root 执行一次）**
+   - 将载荷复制到根分区 `/opt/ievan-installer/`；
+   - 写入并 enable `ievan-provision.service`（`ConditionPathExists=!/opt/ievan-installer/done`，每次开机未完成则继续执行）；
+   - 完成 boot 配置后重启进入正常系统（并确保后续启动不再重复执行 firstrun）。
+3. **`ievan-provision.service` + `provision.sh`（自动配置环境，核心）**
+   - `After=network-online.target`，`Restart=on-failure`，`RestartSec=30`；脚本内部各步骤循环重试，失败不放弃；所有步骤幂等、支持断电重启续装。
+   - 阶段（每阶段完成写标记文件，已完成的跳过）：
+     1. 等待网络与镜像站可达（检查连通性，不可达则退避等待）；
+     2. 切换 apt 国内镜像（如清华源，失败可回退官方/其他镜像），`apt-get update` + 安装系统依赖：`python3-venv`、`python3-pil`、`python3-numpy`、`python3-smbus2`、`python3-spidev`、`python3-gpiozero`、`python3-lgpio`、`avahi-daemon`、`curl`、`ca-certificates` 等（具体包名以目标镜像为准）；处理 apt 锁与 `dpkg --configure -a`；
+     3. 以 `python3 -m venv --system-site-packages /opt/photoframe/venv` 创建虚拟环境（与现有部署一致，复用 apt 的 Pillow/numpy 等），pip 安装 `Flask`、`Pillow`、`pillow-heif`（使用国内 PyPI 镜像并可回退），安装项目本体（editable 安装或生成 `/opt/photoframe/venv/bin/photoframe` 入口）；校验关键模块可 import；
+     4. 下载官方最新 arm64 版 rclone（`curl -fL -C - --retry ...` 断点续传，可重试；必要时回退镜像源），解压安装到 `/opt/photoframe/bin/rclone` 并校验 `rclone version`；
+     5. 安装 `/usr/local/sbin/ievan-wifi`、sudoers、`/opt/photoframe/ievan-wifi` 与 `ievan-wifi-auto.timer`；
+     6. 写入默认 `config.yaml`（`rclone_bin`、`display_mode: epd`、`ina219_address` 等，不写 token/密码），修正 `/opt/photoframe` 属主为 `renge:renge`；
+     7. 启用并启动 `photoframe-web.service`、`photoframe-refresh.timer`、`ievan-wifi-auto.timer`；确认 Web `/login` 可访问；
+     8. 写入 `/opt/ievan-installer/done` 与完成时间，provisioning 服务不再执行。
+   - **无限重试策略**：每步内层循环失败后按 5s → 10s → 30s → 60s → 最长 300s 退避重试；命令带超时；apt 设置 `Acquire::Retries`/超时，pip 使用 `--retries/--timeout` 与多镜像回退，curl 使用 `--retry-all-errors -C -`；脚本异常退出时由 systemd `Restart=on-failure` 每 30 秒重拉；断电重启后依据阶段标记继续；只有全部校验通过才写 `done`。
+   - **日志与状态**：`/opt/ievan-installer/provision.log`（每阶段、每次重试原因与命令输出摘要）、`/opt/ievan-installer/status.json`（当前阶段、重试次数、最近错误、更新时间）。
+4. **安装期间状态页（可选但推荐）**
+   - provisioning 早期先启动一个极简 HTTP 服务（监听 8080，或配合兜底热点），页面显示「正在安装：当前阶段 / 第 N 次重试 / 最近日志」；完成后停止状态页并启动正式 PhotoPainter Web 服务，避免用户无控制台时不知道进度。
+   - 依赖烧录时 Imager 预配置 WiFi，或 provisioning 早期先安装 WiFi 助手并启用兜底热点 `ievan-setup`，保证安装期间可访问状态页；安装完成后在 Web 后台「设置 → 导入备份」上传 `ievan-backup.json` 恢复全部配置与 rclone 授权（免重新授权）。
+
+**已知限制**：需要相框可联网；若长期无网络，provisioning 会持续等待/重试并记日志；`avahi-daemon` 未装好前 `ievan.local` 可能不可用（可用 IP 或兜底热点）；依赖 apt/pip/rclone 源可用性，需准备国内镜像与备选源；首次安装耗时取决于网络；未来若 Raspberry Pi OS 的 Python 版本变化，运行时现装可自适应，但 apt 包名需按目标 Debian 版本校验。
+
+### 8.7 Tailscale 远程访问实机配置（2026-12-21，用户态模式）
+
+- 已安装 Tailscale 1.106.6 静态包到 `/opt/photoframe/tailscale/tailscale_1.106.6_arm64/`，因 `renge` 的 `sudo` 仍需密码而采用**用户态网络模式**（`--tun=userspace-networking`，无需 root）：
+  - 状态/套接字：`/opt/photoframe/tailscale/state/tailscaled.state`、`/opt/photoframe/tailscale/state/tailscaled.sock`
+  - 节点名：`ievan-photo`，Tailscale IPv4：`100.117.182.62`，MagicDNS：`ievan-photo.tail2a0e0e.ts.net`
+- 通过 `tailscale serve --bg --http=8080 http://127.0.0.1:8080` 与 `--http=80 http://127.0.0.1:8080` 将后台映射到 tailnet：
+  - 访问地址：`http://ievan-photo.tail2a0e0e.ts.net`（80 端口）或 `http://ievan-photo.tail2a0e0e.ts.net:8080`（仅 tailnet 内设备可达，不暴露公网）。实测短名 `http://ievan-photo:8080` 在 Android 上可能因系统/浏览器不应用 MagicDNS 搜索域而解析失败，应使用完整域名；`tailscale serve` 按 Host 域名路由，直接用 IP 访问会 404。
+- **远程 SSH（v1.8 补充，2026-12-22）**：未开启 Tailscale 原生 SSH（`RunSSH=false`），而是通过 `tailscale serve --bg --tcp=22 tcp://127.0.0.1:22` 将 tailnet 的 TCP 22 转发到本机 `sshd`（仅 tailnet 内可达，复用现有 SSH 密钥/登录认证）；`start.sh` 已追加该 serve 命令，重启/每 5 分钟健康检查后自动恢复。验证：从已加入 tailnet 的 `renge-pc` 执行 `ssh -i ~/.ssh/id_ed25519_ievan renge@100.117.182.62` 成功返回 `ievan / renge`；也可用 `ssh renge@ievan-photo.tail2a0e0e.ts.net`。
+- 开机自启与守护：`/opt/photoframe/tailscale/start.sh`（幂等启动 tailscaled、等待 Running、确保 HTTP 80/8080 与 TCP 22 的 serve 配置），通过 `renge` 的 crontab 配置 `@reboot` 与 `*/5 * * * *` 健康检查（因无 root 权限无法用 systemd）。
+- 实机验证：重启 tailscaled 后 `start.sh` 自动恢复 `BackendState=Running` 与 serve 代理；`netcheck` 显示 UDP 可用、非对称 NAT、最近 DERP 东京 76ms。
+- 安全：后台仅 Tailscale 账号下设备可达；需在 Tailscale 管理后台关闭 `ievan-photo` 的 Key expiry，并把后台默认管理员密码改为强密码；导出备份含 rclone token，注意不要外泄。
 
 ---
 
@@ -669,7 +838,7 @@ ina219_address: "0x43"        # 电量计 INA219 的 I²C 地址（PhotoPainter 
 | 项 | 要求 |
 |---|---|
 | 性能 | 定时任务除同步/刷屏外总耗时 ≤ 120s；单张转码 ≤ 30s（Zero 2W 实测为准）；Web 页面首屏 ≤ 2s（局域网） |
-| 内存 | Web 服务常驻 ≤ 120MB；刷新任务峰值 ≤ 200MB |
+| 内存 | Web 服务常驻 ≤ 120MB；刷新任务峰值 ≤ 200MB（v1.8：26MP 大图按 §5.2 内存约束处理，实机入库/缩略图/渲染不再 OOM） |
 | 存储 | 原图归档与 OneDrive 照片一一对应（删除后自动释放）；缓存默认上限 500 张 BMP（约 575MB，可清空重建）；数据库备份保留 7 份；日志 ≤ 30 天 |
 | 可靠性 | 断网、同步失败、单张坏图均不阻塞轮播；断电后状态可恢复、不重复显示已看完的图（同一轮内） |
 | 可维护性 | 模块解耦（sync / render / selector / display / web）；有 PC 模拟模式；单元测试覆盖选图与转码核心逻辑 |
@@ -690,12 +859,16 @@ ina219_address: "0x43"        # 电量计 INA219 的 I²C 地址（PhotoPainter 
 | AC-5 | 连续多轮选图：一轮内不重复；新一轮首张不与上一张相同；停用照片不再出现 |
 | AC-6 | 任意竖图默认按「填充居中裁剪」输出；后台调整旋转（0/90/180/270 快捷与任意角度）、缩放、位置并保存后，预览与刷屏结果一致；恢复默认可还原 |
 | AC-7 | 断网/OneDrive 失败时仍能用本地照片轮播；后台显示最后同步时间及错误；恢复后自动继续 |
-| AC-8 | 后台的「立即刷新 / 换下一张 / 立即同步 / 重新转码」均可用且不会与定时任务并发冲突 |
+| AC-8 | 后台的「立即刷新 / 换下一张 / 立即同步」及保存/恢复默认触发的自动重刷均可用，且不会与定时任务并发冲突（含 Web 刷屏后定时任务/CLI 仍可正常刷屏，不出现 `GPIO busy`） |
 | AC-9 | 后台日志页可查看、筛选、下载日志；设备状态显示电量/充电（INA219）、当前图、下次刷新时间 |
 | AC-10 | 断电重启后：屏幕保留原图、时间正确（RTC/NTP）、选图队列与设置不丢 |
 | AC-11 | 对任意照片执行旋转/裁剪/缩放/停用/恢复、清空转码缓存后：`archive/` 中原图哈希与内容始终不变，缓存可从归档完整重建，裁剪/旋转等设置不丢失 |
 | AC-12 | 在 OneDrive 删除一张照片后：下一次同步成功会自动清理该照片的本地原图、归档、缓存与记录，它不再参与选图；若该次同步失败/断网，本地照片与归档保持不变，待下次成功同步再清理 |
 | AC-13 | 当 `rclone.conf` 中的 token 失效时：同步失败但本地照片/归档不删除且继续轮播，后台醒目提示「OneDrive 授权已失效」并显示最后成功同步时间；通过后台「OneDrive 授权」重新授权（推荐：设备码一键授权；备用：粘贴新的 token JSON 或上传 `rclone.conf`）后自动同步成功、提示消除；设备码授权使用公共客户端（无 `oauth_client_secret`）时 `rclone.conf` 不包含 `client_secret` 字段且可正常刷新；页面与日志中不出现 token |
+| AC-14 | 相框实机（Zero 2 W + 7.3" 六色屏）端到端：配置 `rclone_source: onedrive:i颖` 后同步并入库 OneDrive 照片（含 26MP 大图、HEIC、PNG），无 OOM；定时/手动刷新后墨水屏显示与缓存 BMP 一致（相机实拍确认）；Web 后台各页面可用，概览显示 INA219 电压（`0x43`）、运行时长、SD 剩余空间与下次刷新时间；数据库备份生成 |
+| AC-15 | OneDrive 备份与容灾恢复：修改设置/照片调整/WiFi/账号密码后相册目录出现/更新 `ievan-backup.json`（含 rclone 配置）；清空本地数据模拟重刷并重新配置相册目录后，首次同步自动恢复设置、管理员账号、WiFi、默认图、照片启用状态与横放/竖放参数（照片 id 变化不影响），且不使用备份里的旧 token/不覆盖当前 rclone.conf；恢复后本地修改不会被远端旧备份覆盖；备份传输失败不影响同步与轮播 |
+| AC-16 | 导出/导入备份：设置页可导出含 rclone 配置与 token 的完整备份文件；上传导入后恢复设置、账号、WiFi、默认图、照片参数，同时写入 rclone.conf（旧配置备份 `.bak`）与相册目录并自动同步照片、更新云端备份；无效备份文件被拒绝且不改动现有配置；导入后无需重新授权即可继续同步 |
+| AC-17 | 照片库上传/删除同步 OneDrive：上传合法图片（JPG/PNG/HEIC，≤50MB）先通过 `rclone copyto` 写入 OneDrive 相册目录，成功后加入本地照片库并更新备份；本地或 OneDrive 同名文件拒绝覆盖，非法扩展名/伪造图片/超限/远端失败均不改变本地照片库且不残留临时文件；删除照片先通过 `rclone deletefile` 删除 OneDrive 远端文件（远端已不存在按成功处理），失败时本地照片/归档/当前显示不变，成功后清理本地原图、配置、无引用归档/缓存/缩略图并更新备份；删除当前展示照片时自动切换到下一张（无可用照片走默认图）；上传/删除与同步/刷新共用文件锁，并发时提示稍后再试 |
 
 ---
 
@@ -727,10 +900,35 @@ ina219_address: "0x43"        # 电量计 INA219 的 I²C 地址（PhotoPainter 
 | 2026-12-17 | 设备码一键授权 | Web 后台新增微软 Device Code Flow：页面生成验证码/授权链接并自动轮询，换取 token 后写入 rclone.conf（同步 client_id/client_secret/drive_id/drive_type）并自动验证同步；使用自建 Azure 应用（config.yaml 配置 oauth_*）；保留 token JSON 与 rclone.conf 上传作为备用方式 |
 | 2026-12-18 | 授权权限与租户 | 设备码 scope 去掉 `Sites.Read.All`（个人账号不支持，导致同意环节 `server_error`）；个人版 OneDrive 的 `oauth_tenant` 用 `consumers`（最小权限面） |
 | 2026-12-18 | rclone 版本 | Debian 自带 rclone 1.60.1-DEV 下载个人版 OneDrive 报 401 `Unauthenticated`；部署改用官方最新 arm64 构建（v1.76.1，安装到 `/opt/photoframe/bin/rclone`，无需 sudo，`config.yaml` 的 `rclone_bin` 指向该路径） |
+| 2026-12-19 | 概览操作体验优化（v1.8） | 去掉概览页左上角 h1「概览」；常用操作最终精简为：换一张（本地直接换、不同步，AJAX + 新照片从右侧滑入挤走当前照片的动画）、同步 OneDrive（只同步不换图）、暂停轮播/恢复轮播（新增 `auto_refresh_paused` 设置，暂停时定时刷新跳过、手动操作不受影响，概览下次刷新显示已暂停）（§5.7） |
+| 2026-12-19 | 大图渲染 OOM 修复（v1.8 修正） | 实测切换到竖放模式重刷 6240×4160 大图时 Web 进程因渲染内存峰值被 OOM killer 杀掉（systemd 反复重启，任务丢失导致屏幕未切换）；渲染源图与概览当前显示预览统一通过 `load_image(max_side=2000)` 触发 JPEG draft 缩小解码（26MP 图 78MB→约 19MB），配合已有整图拷贝优化避免 512MB 设备 OOM（§5.3） |
 | 2026-12-18 | 大图内存优化 | 26MP 手机照片（6240×4160）在 512MB 内存设备上整图解码会导致 OOM：入库扫描只读文件头取尺寸（`image_dimensions`），缩略图用 JPEG draft 按缩小尺寸解码，`load_image` 去除多余整图拷贝（EXIF 方向为 1 时不再复制）；满足 §9 刷新峰值 ≤200MB 要求 |
 | 2026-12-18 | 同步过滤 | `rclone sync` 仅同步 jpg/jpeg/png/heic/heif（`--include` 先于 `--exclude "*"`）并限制单文件 ≤50MB，防止视频/大文件撑爆 TF 卡 |
 | 2026-12-18 | 相册目录配置 | `rclone_source` 支持 Web 后台「设置 → 浏览 OneDrive 并选择目录」逐级选择（rclone lsjson），写回 `config.yaml`（保留其他键与注释，原子写入 600），也支持手动填写；相册目录改为 `onedrive:i颖` |
-| 2026-12-18 | Web 后台补齐（v1.7） | 补齐 FR-7：概览（当前图缩略图、电量 INA219/充电、运行时长、SD 剩余、操作按钮、最近展示）、照片库（缩略图网格、筛选、启用/停用、分页）、单张调整（拖拽画布 + 旋转滑块/快捷角度 + 缩放 + 六色预览 + 保存/恢复默认/仅重刷当前图）、日志页（倒序/级别筛选/行数/下载/自动刷新）、设置页（刷新间隔、静音、选图模式、自动同步、改密、默认图上传、全部恢复默认、清空缓存、相册目录）、DB 每日轻量备份（保留 7 份）；所有写操作记审计（含操作人） |
+| 2026-12-18 | Web 后台补齐（v1.7） | 补齐 FR-7：概览（当前图缩略图、电量 INA219/充电、运行时长、SD 剩余、操作按钮、最近展示）、照片库（缩略图网格、筛选、启用/停用、分页）、单张调整（拖拽画布 + 旋转滑块/快捷角度 + 缩放 + 六色预览 + 保存/恢复默认）、日志页（倒序/级别筛选/行数/下载/自动刷新）、设置页（刷新间隔、静音、选图模式、自动同步、改密、默认图上传、全部恢复默认、清空缓存、相册目录）、DB 每日轻量备份（保留 7 份）；所有写操作记审计（含操作人） |
+| 2026-12-18 | 刷屏 GPIO 隔离（v1.8） | 实机发现 Web 常驻进程内刷屏后长期占用 GPIO，导致 CLI/定时任务刷屏报 `GPIO busy`；确定 Web 刷屏类操作必须由独立子进程执行（或刷屏后显式释放 GPIO），与刷新文件锁共同保证串行（§5.6、§5.7、§5.9、AC-8） |
+| 2026-12-18 | 同步超时可配置（v1.8） | `sync_timeout` 保留默认 300 秒并支持在 `config.yaml` 调大；相框实机配置为 3600 秒（`onedrive:i颖` 首次 9 张约 99 秒）；rclone `--include/--exclude` 混用警告可忽略（§5.1、§8.4.3） |
+| 2026-12-18 | 实机验收记录（v1.8） | 记录 2026-12-18 相框端到端验证结果与排障对照（OOM、`GPIO busy`、`跳过: 正在刷新`、相机拍屏、旧配置残留），见 §8.5 与 AC-14 |
+| 2026-12-18 | 单张调整预览方案（v1.8） | 调整照片时始终显示**普通预览（非六色）**：`/photos/<id>/normal` 返回 960px 宽 JPEG（draft 解码、缓存），浏览器 canvas 按 `crop_fill` 几何本地实时绘制旋转/缩放/裁剪，改参数与拖拽即时反馈且不占相框算力；**六色模拟预览默认不自动生成**，仅点击「生成六色预览」时按当前参数渲染一次，保存后若当前显示该照片则自动重刷到屏幕；预览几何与后端一致，某方向无可移动空间时锁定该方向、拖动/输入限制在有效范围内，预览即实际渲染结果；普通预览外层包裹相框外形（木框 + 白卡纸 + 深色支架条），不显示文字标注；**只保留右侧一条竖条（竖放旋转 90° 后转到下方），去掉水平预览底部横条，水平/竖直外形一致**（按实拍支架只支持右侧边为底，左侧为顶部），便于旋转 90°/270° 及相框竖放时辨认方向；预览提供横竖切换按钮，竖直预览整体顺时针旋转 90°，拖拽方向同步换算（§5.7） |
+| 2026-12-18 | 界面文案去技术化（v1.8） | 界面只保留面向用户的简短操作提示，不展示「非破坏性/只改参数/原图归档不变/缓存按新参数重建/降低相框转码负载」等程序实现说明；同步精简照片调整、设置缓存、概览操作、照片库与 OneDrive 授权页的说明及保存/恢复/停用/清缓存等提示文案（§5.7） |
+| 2026-12-18 | 墨水屏方向（v1.8 修正） | 实测横放时墨水屏原生方向与后台预览相差 180°：`EpdDisplay.show` 刷屏前统一旋转 180°，缓存 BMP 与所有预览保持用户视角，确保实际摆放与预览一致（§5.3） |
+| 2026-12-18 | 竖放模型修正（v1.8 修正） | 实测竖放同样差 180° 且实际底部为横放左侧：相框模型竖条移到左侧、竖放预览改为逆时针旋转 90°（左侧条转到底部），拖拽坐标换算同步调整；旧竖放配置迁移 rotation +180°（一次性），竖放默认参数 rotation=90°（§5.3、§5.7） |
+| 2026-12-18 | 预览方向（v1.8 修正） | 单张调整页预览方向**不再持久化记录**，由当前状态决定（横放→水平预览、竖放→竖直预览）；点击横放/竖放页签时前端无刷新切换并播放相框旋转/尺寸过渡动画，保留未保存参数并同步隐藏 state、当前编辑提示、清除按钮与 URL；页面预览方向切换按钮仅临时查看、不保存（§5.7） |
+| 2026-12-23 | EXIF 时间水印（可选、自动避让主体 + 自定义位置 + 竖放修正） | 设置页提供「在照片上显示 EXIF 拍摄时间」全局开关（默认关闭）：仅读取拍摄时间（不显示地理位置）；默认按画面四角亮度/均匀度/边缘复杂度 + 颜色/边缘显著性主体检测自动选择不遮挡主体的角落，并按局部亮度自动使用黑字或白字，直接叠加无底板后再六色抖动；调整页提供横放/竖放各自独立的「时间水印位置」配置（自动 / 四角 / 不显示，随保存调整持久化并纳入备份，切换横竖标签同步切换预览），普通预览用前端 canvas 同步执行同一套算法实现所见即所得，六色预览支持未保存位置参数，概览当前显示预览同样带水印；竖放状态/预览时按观看方向排版并回转画布，修复竖放文字竖着的问题；无 EXIF 时间不显示；水印选项加入缓存键与 OneDrive 备份，保存后自动重刷当前照片（§5.3） |
+| 2026-12-18 | WiFi 配置管理（v1.8） | 后台新增「WiFi」页管理多个 WiFi（SSID/密码/优先级/隐藏网络，支持增删改、扫描列表填入、立即应用，已录入卡片默认折叠、点击展开），配置写入 `wifi_networks` 表与 `data/wifi.json`（600，含 `networks` 与 `ap`）；通过 root 包装脚本 `/usr/local/sbin/ievan-wifi` 执行 `/opt/photoframe/ievan-wifi`（`deploy/setup_wifi_helper.py` 一次性安装，sudoers 免密；助手本体随部署更新）同步 NetworkManager 连接 `ievan-wifi-*`，`ievan-wifi-auto.timer` 每约 60 秒按可达网络与优先级自动切换（§3.3.1、§5.7、§8.3） |
+| 2026-12-18 | 兜底热点 AP（v1.8） | 采用 AP 兜底热点而非蓝牙 BLE 配网：BLE 在 iOS Safari 无 Web Bluetooth、需专门 App/协议且实现成本高；AP 方案复用现有后台 WiFi 页与特权助手、iOS/Android 通用。连续 1 分钟（默认，可配）无可达已录入 WiFi 且无任何 WiFi 连接时开启 `ievan-setup` 热点（默认密码 `20260913`，后台可改）；后台登录默认管理员账号 `admin`、默认密码 `20260913`（首次启动自动初始化，可在设置页修改）；热点期间每约 180 秒短暂关闭热点探测已录入 WiFi，可达即自动恢复并关闭热点、失败自动重开；后台保存 WiFi 立即应用并切回，失败自动重开热点；**热点模式下单网卡无法扫描附近 WiFi**，后台提示改为手动输入 SSID；已连接任意其他 WiFi 时不进入热点模式（§3.3.1、§5.7、§12） |
+| 2026-12-18 | 预览相框外形统一（v1.8） | 水平与竖直预览外形一致：只保留右侧一条竖条（竖放时旋转到下方），去掉水平预览底部横条；水平/竖直使用同一相框宽度（大小一致），相框宽度按预览卡片实际宽度动态计算（`frame-stage` + ResizeObserver，仅在宽度变化时更新，最大 560px）避免旋转后超出卡片，并避免动画期间反复布局导致持续跳动；顶栏固定、内容区独立滚动并 `scrollbar-gutter: stable`，滚动条只在内容区出现/消失，顶栏始终通栏不被截断且内容不横向跳动，切换带 0.35s 旋转与容器尺寸过渡动画，预览容器裁剪溢出（§5.7） |
+| 2026-12-18 | 切换展示按钮（v1.8） | 照片库每张卡片新增两字按钮「切换」（置于按钮行最前）并在单张调整页「保存调整」旁新增「切换展示」（`POST /photos/<id>/show`），点击后后台立即按该照片当前参数转码并刷屏，不执行同步、不改选图队列与展示计数；当前已展示该照片时按钮置灰禁用；非法回跳地址回退到该照片详情页；照片库卡片去掉展示次数/上次时间，文件名固定两行高度防卡片高低不齐；调整页按钮统一 4 字（「停用此照片」改为「停用照片」）（§5.7） |
+| 2026-12-18 | 摆放模式与照片摆放状态（v1.8，修正） | 设置新增全局摆放模式 `placement_mode`（不过滤/横放/竖放，默认不过滤）；**照片可为横放/竖放两个状态分别保存一套调整参数，两套配置可共存**（存于 `photo_configs`，旧库自动迁移旧 `photos` 参数列、`placement` 与旧 general 配置）；选图时按当前摆放模式匹配照片配置：横放模式只轮播已配置横放的照片、竖放模式只轮播已配置竖放的照片，不过滤模式（原「任意」，界面文案明确为不过滤）所有照片都不过滤；转码参数按模式取对应状态配置（横放用横放配置；竖放用竖放配置；不过滤模式照片有配置就按横放→竖放展示已配置参数（横放优先），没有配置用默认参数）；单张调整页提供横放/竖放两状态页签（含已设置/未设置标记与已设置状态提示），「保存调整」只保存当前状态配置，「恢复默认」只重置当前状态参数，「清除此状态设置」只删除当前状态配置；照片库卡片用横条/竖条小矩形图标表示已配置的状态（未配置不显示图标）；当前硬件无重力传感器（I²C 仅 INA219/DS3231），摆放模式由用户手动设置（§5.3、§5.4、§5.7、§6、§7.2） |
+| 2026-12-18 | 提示条悬浮、概览相框预览与即时切换（v1.8） | 顶部 flash 改为 fixed 悬浮覆盖层并自动淡出（不挤压内容）；概览「当前显示」套用木制相框外壳并单独放在概览标题下方（不包卡片；方向随摆放模式，图片由 `/photos/<id>/display-preview?v=<参数哈希>` 按当前模式实际渲染参数生成 800×480 彩色预览（URL 版本号随模式/参数变化避免旧缓存））；概览显示模型下方新增胶囊分段式摆放模式切换控件（带图标与滑块动画，AJAX `/actions/placement-mode`，原常用操作区下拉框移除），切换后相框旋转动画；当前照片不符合新模式时同步预选并瞬间切换到下一张照片再开始旋转动画；当前照片支持新模式且生效参数变化（如同时支持横放/竖放）时触发重新渲染刷屏（`run_redisplay`，`trigger=placement_mode`）；切换展示/换下一张/摆放模式切换触发后立即更新 `current_photo_id`，不等水墨屏刷新完成；后台刷新支持 `forced_photo_id` 按预选照片展示且不重复选图；所有展示变更统一走 `DisplaySwitchManager.submit()`：单 worker + 0.3s 防抖合并，最新请求覆盖取消旧排队任务；`is_superseded` 防止过期任务刷屏或覆盖当前照片状态；`displayed_photo_id` 记录实际刷屏照片，失败时回退 current_photo_id 保证最终一致；刷屏锁忙时自动重试最新任务，前端丢弃过期响应（§5.4、§5.7、§7.2） |
+| 2026-12-18 | 切换展示拦截与摆放模式切换刷新（v1.8） | 横放/竖放模式下照片未配置对应状态时，照片库卡片与单张调整页的切换按钮置灰（`.switch-blocked`），点击后复用页面顶部提示条（flash 样式，约 3.5 秒自动淡出）显示「饱饱，这张照片还未配置{横放|竖放}的参数，先去配置一下」，服务端 `/photos/<id>/show` 同样拦截并 flash 提示、不触发重刷；设置里将摆放模式切换为横放/竖放且当前展示照片缺少对应配置时，保存后立即后台触发一次强制刷新换图（`trigger=placement_mode`，`force=True`，不执行同步）；当前照片已有对应配置或切换到不过滤时不触发（§5.4、§5.7） |
+| 2026-12-18 | 保存自动重刷（v1.8） | 保存单张调整（及恢复默认、批量恢复默认且涉及当前照片）时，仅当屏幕当前显示的正是该照片才后台自动重刷使其立即生效，否则只保存参数不刷屏；移除编辑页「仅重刷当前图」与概览页「重新转码」两个冗余按钮及 `/actions/redisplay`、`/actions/reconvert` 路由（§5.7、§5.9、AC-8） |
+| 2026-12-19 | OneDrive 配置备份与自动恢复（v1.8） | 新增 `photoframe/backup.py` 与 `ievan-backup.json`（存放在 OneDrive 相册目录根，`rclone copyto` 单独传输）：备份后台设置、管理员账号、WiFi/热点、默认图、config.yaml 可恢复项、全部照片启用状态与横放/竖放参数（按 `rel_path + content_hash` 匹配）；同步成功后按需上传，Web 设置/照片/WiFi/账号变更后异步合并上传，设置页显示备份状态并提供「立即备份到 OneDrive」；重刷后首次同步（或保存相册目录触发自动同步、授权验证同步）自动恢复全部配置，本地初始化后以本地为准不覆盖；不备份 rclone token/rclone_source/设备路径；备份失败不影响主流程（§5.1、§5.7、§5.9、§5.12、AC-15） |
+| 2026-12-19 | 备份格式 v2：rclone 备份 + 导出/导入（v1.8 补充） | 备份新增 `rclone` 段（相册目录、remote 名称与 `rclone.conf` 全文含 token，换行符统一为 LF）；从 OneDrive 自动恢复（`restore_rclone=False`）绝不使用旧 token/不覆盖当前 rclone.conf，仅当前相册目录为空时补写；新增 `GET /settings/backup/export` 导出完整备份文件与 `POST /settings/backup/import` 导入备份（`restore_rclone=True` 恢复 rclone.conf 与相册目录、自动同步照片后二次套用照片参数并更新云端备份）；设置页增加导出/导入按钮与上次导入信息；`run_sync`/`_sync_and_scan` 增加 `backup_after_sync` 供导入流程关闭自动覆盖（§5.7、§5.12、AC-15、AC-16） |
+| 2026-12-21 | 重刷安装方案（规划，暂不实现） | 确定采用方案 A 的变体：PC 端安装器只写 SD 卡 boot 分区（代码、systemd 单元、`firstrun.sh`、provisioning 脚本，**不打包 venv**），首次启动通过 `ievan-provision.service` 联网自动安装 apt/pip 依赖与 arm64 rclone，每步持续退避重试并支持断电重启续装，全部校验通过后启动服务；安装期间可提供状态页，完成后网页导入 `ievan-backup.json` 恢复全部配置；详见 §8.6，暂不实现 |
+| 2026-12-21 | 照片库上传/删除同步 OneDrive（v1.8 补充） | 新增 FR-13（§5.13）：照片库提供上传与删除，均先通过 rclone 写 OneDrive（上传 `copyto`、删除 `deletefile`），成功后再更新本地；上传限制 JPG/PNG/HEIC ≤50MB、校验图片、本地与 OneDrive 同名拒绝覆盖；删除远端失败不改本地，成功后清理本地文件/记录/配置/无引用归档、缓存与缩略图，当前照片被删则通过统一切换接口换下一张；所有写操作与同步/刷新共用文件锁，完成后异步更新 `ievan-backup.json`；界面增加上传表单与删除按钮（二次确认），AC-17；后续 UI 调整（2026-12-21）：去掉卡片「调整」按钮（点击缩略图进入调整页），上传改为「上传照片」按钮触发隐藏文件选择器并自动提交，上传/删除过程中按钮显示转圈与等待文案 |
+| 2026-12-22 | 自动刷新失效修复：GPIO 释放 + 刷新间隔生效（v1.8 补充） | 实机排查自动刷新失效有两个原因：① Web 进程内刷屏后 `gpiozero`/`lgpio` 长期占用 `/dev/gpiochip0` 与 GPIO 17/18/24/25/27，导致之后的 CLI/定时 `photoframe refresh` 在 `create_display` 抛 `lgpio.error: 'GPIO busy'` 未捕获而 traceback 退出（日志只停在备份完成，无刷新成功/失败历史）；② 后台设置 `refresh_interval_hours=1`，但 root systemd timer 固定 `OnCalendar=00/4:00:00`，实际只每 4 小时触发。修复：`EpdDisplay` 改为延迟加载驱动，每次 `show()` 的 `finally` 释放 SPI、关闭全部 gpiozero 引脚与 `pin_factory`（`LGPIOFactory.close()`）并重置 `Device.pin_factory`，下次刷屏 `importlib.reload(epdconfig)`；`service` 刷屏后调用 `close()` 兜底并捕获 `Exception` 记录失败历史；新增 `previous_refresh_at` 与 `is_refresh_due`，非 force 调度刷新按 `refresh_interval_hours`/`last_refresh_at` 判断是否到期（未到期跳过）；相框 `renge` crontab 增加每小时 `photoframe refresh`（与 4h systemd timer 共存，锁互斥，失败/超时后下一小时自动重试）。实机验证：持久进程刷屏后 `/proc/self/fd` 无 gpiochip/gpio-line 描述符，子进程 `photoframe next` 成功刷屏（rc=0）；217 测试通过（§5.5、§5.6、§8.2、§8.3） |
+| 2026-12-22 | Tailscale 远程 SSH + 同步 OneDrive 不跳页与刷新恢复进度、刷屏闪烁说明（v1.8 补充） | 概览/照片库的「同步 OneDrive」改为 AJAX 后台任务 + 状态轮询（`POST /actions/sync` 带 `X-Requested-With: fetch` 返回 202 job_id，`GET /actions/sync-jobs/<job_id>` 查询状态），点击后不再跳走页面/刷新，按钮显示转圈「同步中…」，任务由后台线程独立执行不随页面导航取消，完成后顶部提示结果；重复点击复用运行中任务；无 JS 表单提交保留原行为。另确认 7.3 英寸六色墨水屏不支持局部/无闪烁刷新（官方全刷约 25s 且闪烁属正常），当前驱动已为单次最小全刷，无法软件改成柔和过渡；降低闪烁只能减少刷屏触发次数（§5.6、§5.7、§5.9） |
 
 > v1.1 修订：新增单张旋转（§5.3、§5.7、§6、§7.3、AC-6）与原图归档（§4.1、§5.1、§5.11、AC-11）。
 > v1.2 修订：删除语义改为跟随 OneDrive 自动清理（§5.1、§5.9、§5.11、§7.1、AC-12），rclone 改回 `sync`；编辑操作仍保持非破坏性。
@@ -739,22 +937,29 @@ ina219_address: "0x43"        # 电量计 INA219 的 I²C 地址（PhotoPainter 
 > v1.5 修订：设备码授权支持公共客户端（`oauth_client_secret` 可选，推荐不创建客户端密码，免去 2 年密码轮换）（FR-1a、FR-7）。
 > v1.6 修订：新增 §8.4 OneDrive 应用注册与授权配置（Azure 应用注册步骤、公共客户端流、权限清单、config.yaml 示例、设备码授权操作、有效期维护、排障对照），并更新 §8.3 第 4 步与 AC-13。
 > v1.7 修订（2026-12-18）：同步仅取支持图片格式并限 50MB（FR-1）；设备码 scope 去掉 `Sites.Read.All`、个人账号租户用 `consumers`（§8.4）；补 rclone 版本排障（§8.4.6）；Web 后台补齐相册目录选择器、日志/设置/照片库/单张调整等 FR-7 全部页面（§5.7）；`ina219_address` 配置（§8.4.3）；DB 每日备份。
+> v1.8 修订（2026-12-18）：记录相框实机部署后的需求调整与验证：rclone 改安装到 `/opt/photoframe/bin/rclone`（v1.76.1，无需 sudo）；26MP 大图内存约束（§5.2、§9，解决 OOM）；刷屏 GPIO 隔离与释放（§5.6、§5.7、§5.9、AC-8，解决 `GPIO busy`）；`sync_timeout` 可配置（实机 3600s）与 rclone 过滤警告说明（§5.1、§8.4.3）；`AADSTS7000215` 残留 `client_secret` 排障（§8.4.6）；新增 §8.5 设备端实机排障与验证记录、AC-14；INA219 充电状态说明（§5.7）；单张调整页始终显示普通预览（非六色，浏览器 canvas 本地实时绘制，新增 `/photos/<id>/normal` 960px JPEG 缓存），六色预览改为按需点击生成；预览按 `crop_fill` 几何限制中心点有效范围（无可移动空间方向锁定，拖动/输入不越界，预览即实际渲染）；普通预览外层增加相框外形与深色支架条方向标识（只保留右侧一条竖条，竖放旋转 90° 后转到下方，去掉水平预览底部横条，水平/竖直外形一致；水平/竖直使用同一相框宽度保证大小一致，宽度按预览卡片可用宽度动态计算（ResizeObserver，仅宽度变化时更新，避免旋转动画期间循环触发布局跳动），顶栏固定 + 内容区独立滚动（`.page-scroll`）并 `scrollbar-gutter: stable`，滚动条只在内容区出现/消失，顶栏始终通栏不被截断且内容不横向跳动，切换带 0.35s 旋转与容器尺寸过渡动画；不显示文字标注以免挤压预览）；预览新增相框横竖切换按钮（竖直预览整体旋转 90°，拖拽方向同步换算），预览方向按照片绑定到 `photos.preview_orientation` 并随该照片「保存调整」一起保存（切换按钮本身不保存），再次进入该照片自动恢复其方向，未绑定照片默认水平；界面移除程序实现细节说明；保存调整/恢复默认时仅当屏幕当前显示的正是该照片才后台自动重刷，否则只保存参数；移除「仅重刷当前图」「重新转码」冗余按钮及对应路由（§5.7、§5.9、§12）；后台新增 WiFi 配置管理（多 WiFi 录入/编辑/删除、已录入卡片默认折叠点击展开、当前连接与附近扫描、特权助手同步 NetworkManager 及每约 60 秒自动切换，§3.3.1、§5.7、§8.3）；照片库卡片新增「切换」按钮（按钮行最前）、单张调整页「保存调整」旁新增「切换展示」按钮，当前已展示该照片时置灰禁用；照片库卡片去掉展示次数/上次时间，文件名固定两行高度，调整页按钮统一 4 字（§5.7、§12）；新增 AP 兜底热点（`ievan-setup`，可后台开关/改名/改密/等待时间；热点模式无法扫描 WiFi 需手动输入 SSID；热点期间周期探测已录入 WiFi 可达即自动恢复并关闭热点，保存 WiFi 立即切回、失败自动重开；采用 AP 而非 BLE 方案；助手改为 `/opt/photoframe/ievan-wifi` 本体 + root 包装脚本便于后续更新）；兜底热点默认密码与后台默认登录密码均设为 `20260913`（后台首次启动自动初始化 admin/20260913，热点默认 SSID `ievan-setup`/密码 `20260913`）；新增摆放模式（不过滤/横放/竖放）与照片摆放状态（任意/横放/竖放、清除状态、卡片支持模式小图标），选图按摆放模式过滤（§5.4、§5.7、§7.2）；**修正摆放模型**：每张照片的横放/竖放两套参数配置可共存（`photo_configs`，照片级「任意」状态已移除，旧 general 配置迁为横放），横放模式只轮播已配置横放的照片、竖放模式只轮播已配置竖放的照片，不过滤模式所有照片都参与（有配置按横放→竖放展示、无配置用默认参数），调整页改为横放/竖放两状态页签与当前状态清除，列表卡片显示横条/竖条小矩形图标（未配置不显示图标）（§5.3、§5.4、§5.7、§6、§7.2、§12）；相框摆放模式中的「any」明确为「不过滤」默认兜底模式（不是物理方向，物理上只有横放/竖放），设置页、概览页与提示文案同步更新（§5.4、§5.7）；照片页面移除「任意」状态，仅保留横放/竖放两套配置，不过滤模式有配置按横放→竖放展示、无配置用默认参数；预览方向不再记录上次保存方向（由当前状态决定），横放/竖放页签切换改为前端无刷新并带相框旋转动画；横放/竖放模式下照片缺少对应状态配置时切换按钮置灰，点击复用页面顶部提示条显示「饱饱，这张照片还未配置{模式}的参数，先去配置一下」（约 3.5 秒自动淡出，服务端同样拦截）；设置切换为横放/竖放且当前展示照片缺少对应配置时立即后台触发强制刷新换图；顶部 flash 提示改为 fixed 悬浮层并自动淡出（不挤压内容）；概览当前显示套用木制相框外壳并单独放在概览标题下方（不包卡片，图片按当前摆放模式实际渲染参数生成 800×480 彩色预览 `/photos/<id>/display-preview`），概览显示模型下方新增胶囊分段式摆放模式切换控件（带图标与滑块动画，AJAX，原下拉框移除），切换后预览相框旋转动画，当前照片不符合新模式时瞬间切换到下一张照片再开始旋转动画；切换展示/换下一张/摆放模式切换触发后立即更新当前照片，不等水墨屏刷新完成，后台刷新支持 `forced_photo_id` 按预选照片展示；切换横竖时若当前照片同时支持横竖（新模式下生效渲染参数变化）也触发重新渲染刷屏；新增统一切换接口 `DisplaySwitchManager.submit(SwitchRequest)`（web.py 所有展示入口：切换展示、换下一张、立即刷新、摆放模式切换、自动重刷均接入）：单 worker + 0.3s 防抖合并，最新请求覆盖取消旧排队任务；提交即更新 `current_photo_id`；执行中任务通过 `is_superseded` 在刷屏前跳过或刷屏后不覆盖当前状态（记 history superseded 并更新 `displayed_photo_id`），失败且无新请求时回退 current_photo_id 到实际刷屏照片；正在进行的约 12s 水墨屏刷屏无法安全中断，完成后补刷最新请求；前端按请求序号丢弃过期响应（§5.3、§5.4、§5.7、§6、§7.2、§12）。（§3.3.1、§5.7、§8.3）
+
+> v1.8 补充（2026-12-19）：新增 OneDrive 运行配置与照片设置备份/自动恢复（FR-12，§5.12、AC-15）：`ievan-backup.json` 存放在相册目录根，修改配置/照片/WiFi/账号后自动上传，同步成功后按需上传；SD 卡损坏重刷后重新授权并设置相册目录，首次同步自动恢复设置、账号、WiFi、默认图与全部照片参数；设置页显示备份状态并提供手动备份；备份失败不影响主流程。
+> v1.8 再补充（2026-12-19）：备份格式升级 v2，`ievan-backup.json` 同步备份 rclone 配置（含 token）；从 OneDrive 自动恢复时不使用旧 token（保留当前有效授权），新增导出备份文件与导入备份（导入时恢复 rclone.conf/相册目录，免重新授权即可继续同步），见 §5.12、AC-16。
+> v1.8 规划补充（2026-12-21）：新增 §8.6「PC 端 SD 卡安装器与首次启动自动配置环境」设计（不打包 venv，首次启动联网自动安装并持续重试，暂不实现）。
+> v1.8 补充（2026-12-21）：新增 FR-13 照片库上传/删除并同步 OneDrive（§5.1、§5.7、§5.9、§5.11、§5.13、AC-17）：先远端成功后本地、共用文件锁、同名不覆盖、删除当前照片自动切换下一张、操作后更新云端备份。照片库交互调整：去掉卡片「调整」按钮（点击缩略图进入调整页）；上传区改为「上传照片」按钮触发隐藏文件选择器并自动提交（隐藏 input 用 CSS `display:none` 规避基础表单样式覆盖 `hidden` 属性导致原生选择器仍显示）；上传/删除等待期间显示转圈与文案（删除等待改为整张卡片半透明遮罩 + 居中转圈，按钮文案保持「删除」不变，解决按钮变宽被挤到下一排的问题）。无刷新连续删除（2026-12-21）：删除改用 fetch AJAX，成功后前端移除卡片并更新计数/摘要，不整页刷新以保留滚动与页码；失败恢复卡片状态并顶部提示；页码越界时才跳转有效页码；普通表单提交作为无 JS 兜底保留。删除任务队列（2026-12-21）：AJAX 删除立即入队返回 202+job_id，不再因同步/刷新/备份锁占用而拦截；后台单工作者 FIFO 串行执行，等锁重试（阶段 waiting_lock/deleting），完成后清理本地、记录审计、必要时切换当前照片，队列空闲才触发一次备份；新增 `GET /photos/delete-jobs/<job_id>` 状态接口，前端轮询并更新整卡遮罩文案，成功无刷新移除卡片，失败恢复卡片并顶部报错；同一照片去重、保留最近 50 个任务状态、无 JS 表单同步兜底。照片库同步按钮（2026-12-21）：照片库上传区新增「同步 OneDrive」按钮，POST `/actions/sync` 携带当前筛选/页码 `next`，完成或未配置源时重定向回照片库并显示顶部 flash；`/actions/sync` 仅接受安全站内 `next` 路径，非法回退概览。
 
 ---
 
 ## 13. 待确认与后续可选
 
 **待确认**
-1. OneDrive 账号与具体相册文件夹路径（已确定：个人版 OneDrive 的 `onedrive:i颖`；iPhone OneDrive App 就绪情况待确认）。
-2. 相框所在地的 2.4GHz Wi-Fi SSID / 密码 / 摆放位置（如在她家，需要能连上）。
+1. OneDrive 账号与具体相册文件夹路径（已确定并验证：个人版 OneDrive 的 `onedrive:i颖`，9 张照片已同步入库；iPhone OneDrive App 就绪情况待确认）。
+2. 相框已接入 2.4GHz Wi-Fi（当前 IP `192.168.3.6`，`ievan.local` 可用）；最终摆放位置（如在她家）与所在 Wi-Fi 待定。
 3. 静音时段默认 23:00–07:00 是否接受（如需调整时间点直接改设置）。
 4. 是否需要 Tailscale 以便出门在外查看后台/日志（推荐，免费）。
-5. 读卡器与 5V/2.5A 电源到位时间；套装是否含电池。
+5. TF 卡已烧录并运行；5V/2.5A 电源与套装是否含电池待确认。
 6. 是否制作 100 天纪念日专属默认图/文案。
 
 **后续可选**
+- PC 端 SD 卡安装器 + 首次启动联网自动配置环境（规划中，暂不实现，详见 §8.6）：PC 只写 boot 分区放置代码与脚本，不打包 venv；首次启动后自动安装 apt/pip 依赖与 rclone，下载失败持续退避重试直到成功，完成后自动启动服务，网页导入备份即可恢复；备选预装恢复 SD 卡镜像方案。
 - 手机网页上传通道（不经过 OneDrive，作为国内网络不稳时的备用入口）。
 - 「上传后立即显示这张」「照片标题/日期角标」。
 - 用用户服务器做二级备份或外网入口。
-- 无网络时自动开启兜底热点（`ievan-setup`），用于现场换网/排障（见 §3.3.1）。
+- 蓝牙 BLE 配网（作为兜底热点的可选补充；iOS 需额外 App/浏览器，见 §12 决策对比）。
 - 多设备管理。

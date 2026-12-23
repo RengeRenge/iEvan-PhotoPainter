@@ -22,7 +22,7 @@ from .render import (
     write_preview_png,
 )
 from .sample import generate_sample_image
-from .service import RefreshResult, run_refresh, run_sync
+from .service import RefreshResult, photo_render_params, run_refresh, run_sync
 from .storage import Database
 from .sync import (
     DEFAULT_REMOTE,
@@ -333,19 +333,13 @@ def cmd_convert(args: argparse.Namespace) -> int:
     setup_logging(paths.log_file, verbose=args.verbose)
     with Database(paths.db_path) as db:
         photo = db.get_photo_by_rel_path(args.rel_path)
-    if photo is None:
-        print(
-            f"错误: 照片库中没有 {args.rel_path!r}（请先执行 photoframe sync 入库）",
-            file=sys.stderr,
-        )
-        return 1
-
-    params = RenderParams(
-        rotation=float(photo["rotation"]),
-        zoom=float(photo["zoom"]),
-        center_x=float(photo["center_x"]),
-        center_y=float(photo["center_y"]),
-    )
+        if photo is None:
+            print(
+                f"错误: 照片库中没有 {args.rel_path!r}（请先执行 photoframe sync 入库）",
+                file=sys.stderr,
+            )
+            return 1
+        params = photo_render_params(db, photo)
     archive_file = paths.archive_dir / photo["archive_path"]
     try:
         bmp_path, cache_hit = get_or_convert(

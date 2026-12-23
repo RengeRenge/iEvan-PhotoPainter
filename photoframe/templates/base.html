@@ -22,6 +22,7 @@
       --muted-bg: #eaeef2;
       --radius: 8px;
     }
+    html, body { height: 100%; }
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -30,6 +31,9 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       font-size: 15px;
       line-height: 1.6;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
     }
     a { color: var(--brand); text-decoration: none; }
     a:hover { text-decoration: underline; }
@@ -41,6 +45,7 @@
       word-break: break-all;
     }
     .topbar {
+      flex: none;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
       padding: 0 20px;
@@ -50,6 +55,13 @@
       flex-wrap: wrap;
       gap: 8px;
       min-height: 54px;
+    }
+    /* 内容区独立滚动并预留滚动条槽位：顶栏始终通栏，滚动条出现/消失不引起内容横向跳动 */
+    .page-scroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      scrollbar-gutter: stable;
     }
     .brand { font-weight: 700; letter-spacing: 0.2px; }
     .topbar nav { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
@@ -84,6 +96,11 @@
       font-size: 13px;
       font-weight: 600;
     }
+    .mode-icons { display: inline-flex; align-items: center; gap: 3px; vertical-align: middle; margin-left: 2px; }
+    .mode-icon { display: inline-block; border: 1.5px solid #6b7280; border-radius: 2px; }
+    .mode-icon.h { width: 14px; height: 9px; }
+    .mode-icon.v { width: 9px; height: 14px; }
+    .switch-blocked { opacity: 0.55; cursor: not-allowed; background: var(--muted-bg); color: var(--muted); border-color: var(--border); }
     .badge-ok { background: var(--ok-bg); color: var(--ok); }
     .badge-danger { background: var(--danger-bg); color: var(--danger); }
     .badge-warn { background: var(--warn-bg); color: var(--warn); }
@@ -93,7 +110,7 @@
     .kv dd { margin: 0; word-break: break-all; }
     label { display: block; font-weight: 600; margin-bottom: 12px; font-size: 14px; }
     label.inline { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; margin-right: 16px; }
-    input[type="text"], input[type="password"], input[type="number"], input[type="file"], input[type="time"], textarea, select {
+    input[type="text"], input[type="password"], input[type="number"], input[type="file"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select {
       display: block;
       width: 100%;
       margin-top: 6px;
@@ -141,10 +158,88 @@
       cursor: pointer;
     }
     button.small, a.button.small { padding: 4px 10px; font-size: 13px; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-spinner {
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      margin-right: 6px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      vertical-align: -2px;
+      animation: btn-spin 0.7s linear infinite;
+    }
+    button.is-loading:disabled { opacity: 0.8; cursor: wait; }
+    @keyframes btn-spin { to { transform: rotate(360deg); } }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .actions form { margin: 0; }
-    .flashes { margin-bottom: 16px; }
-    .flash { padding: 10px 14px; border-radius: 6px; margin-bottom: 8px; border: 1px solid transparent; }
+    /* 顶部提示条悬浮显示，不占用文档流，出现/消失不会挤压页面内容 */
+    .flashes {
+      position: fixed;
+      top: 64px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(720px, calc(100vw - 32px));
+      z-index: 1000;
+      margin: 0;
+      pointer-events: none;
+    }
+    .flashes:empty { display: none; }
+    .flash {
+      padding: 10px 14px;
+      border-radius: 6px;
+      margin-bottom: 8px;
+      border: 1px solid transparent;
+      transition: opacity 0.3s;
+      pointer-events: auto;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+    }
+    .flash.fade-out { opacity: 0; }
+    /* 木制相框预览（调整页与概览页共用） */
+    .frame-stage { width: 100%; --frame-w: min(560px, calc(100vw - 80px)); }
+    .frame-wrap { max-width: var(--frame-w); margin: 0 auto; transition: max-width 0.35s ease; }
+    .frame-rotor {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: calc(var(--frame-w) * 0.638 + 4px);
+      transition: height 0.35s ease;
+    }
+    .frame-wrap.vertical { max-width: calc(var(--frame-w) * 0.64 + 24px); }
+    .frame-wrap.vertical .frame-rotor { height: calc(var(--frame-w) + 14px); }
+    .frame-shell {
+      position: relative;
+      width: var(--frame-w);
+      flex: none;
+      background: linear-gradient(135deg, #b07a42, #8a5a2b);
+      padding: 14px;
+      border-radius: 10px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+      transform: rotate(0deg);
+      transform-origin: center center;
+      transition: transform 0.35s ease;
+    }
+    .frame-wrap.vertical .frame-shell { transform: rotate(-90deg); }
+    .frame-shell::after {
+      content: '';
+      position: absolute;
+      left: -8px;
+      top: 34%;
+      width: 8px;
+      height: 32%;
+      background: #7a4e24;
+      border-radius: 6px 0 0 6px;
+    }
+    .frame-mat { background: #f6f2e9; padding: 12px; border-radius: 3px; }
+    .frame-mat canvas {
+      max-width: 100%; height: auto; display: block; margin: 0 auto;
+      border-radius: 2px; cursor: grab; touch-action: none; background: #000;
+    }
+    .frame-mat img { display: block; width: 100%; height: auto; border-radius: 2px; background: #000; }
+    @media (prefers-reduced-motion: reduce) {
+      .frame-wrap, .frame-rotor, .frame-shell { transition: none; }
+    }
     .flash-success { background: var(--ok-bg); color: var(--ok); border-color: #aceebb; }
     .flash-error { background: var(--danger-bg); color: var(--danger); border-color: #ffcecb; }
     .flash-warning { background: var(--warn-bg); color: var(--warn); border-color: #fbda4c; }
@@ -188,7 +283,19 @@
       background: var(--muted-bg);
     }
     .photo-card .meta { padding: 8px 10px; font-size: 12px; color: var(--muted); }
-    .photo-card .name { color: var(--text); font-weight: 600; font-size: 13px; word-break: break-all; margin-bottom: 2px; }
+    .photo-card .name {
+      color: var(--text);
+      font-weight: 600;
+      font-size: 13px;
+      line-height: 1.4;
+      min-height: 2.8em;
+      word-break: break-all;
+      margin-bottom: 2px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
     .photo-card .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
     .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
     .toolbar a, .toolbar span { font-size: 14px; }
@@ -244,6 +351,7 @@
       <a href="{{ url_for('photos_page') }}" class="{{ 'active' if request.endpoint in ('photos_page', 'photo_detail') else '' }}">照片库</a>
       <a href="{{ url_for('logs_page') }}" class="{{ 'active' if request.endpoint == 'logs_page' else '' }}">日志</a>
       <a href="{{ url_for('settings_page') }}" class="{{ 'active' if request.endpoint in ('settings_page', 'folders_page') else '' }}">设置</a>
+      <a href="{{ url_for('wifi_page') }}" class="{{ 'active' if request.endpoint == 'wifi_page' else '' }}">WiFi</a>
       <a href="{{ url_for('auth_page') }}" class="{{ 'active' if request.endpoint == 'auth_page' else '' }}">OneDrive 授权</a>
       <form method="post" action="{{ url_for('logout') }}" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -252,18 +360,159 @@
     </nav>
   </header>
   {% endif %}
-  <main class="{{ 'login-wrap' if not session.get('admin_username') else 'container' }}">
-    {% with messages = get_flashed_messages(with_categories=true) %}
-      {% if messages %}
-        <div class="flashes">
+  <main class="page-scroll">
+    <div class="{{ 'login-wrap' if not session.get('admin_username') else 'container' }}">
+      <div class="flashes" id="flash-area">
+        {% with messages = get_flashed_messages(with_categories=true) %}
           {% for category, message in messages %}
             <div class="flash flash-{{ category }}">{{ message }}</div>
           {% endfor %}
-        </div>
-      {% endif %}
-    {% endwith %}
-    {% block content %}{% endblock %}
+        {% endwith %}
+      </div>
+      {% block content %}{% endblock %}
+    </div>
   </main>
+  <script>
+    function scheduleFlashDismiss(el, delay) {
+      setTimeout(function () {
+        el.classList.add('fade-out');
+        setTimeout(function () { el.remove(); }, 300);
+      }, delay);
+    }
+    window.showTopFlash = function (message, category) {
+      var area = document.getElementById('flash-area');
+      if (!area) { return; }
+      area.querySelectorAll('.flash-dynamic').forEach(function (el) { el.remove(); });
+      var div = document.createElement('div');
+      div.className = 'flash flash-' + (category || 'warning') + ' flash-dynamic';
+      div.textContent = message;
+      area.appendChild(div);
+      scheduleFlashDismiss(div, 3500);
+    };
+    document.querySelectorAll('#flash-area .flash').forEach(function (el) {
+      scheduleFlashDismiss(el, 4000);
+    });
+    // 同步 OneDrive：AJAX 触发且不跳转页面，按钮显示进度并轮询任务状态；
+    // 页面刷新后会查询当前正在运行的同步任务并自动恢复按钮进度显示。
+    document.querySelectorAll('form[data-sync-form]').forEach(function (form) {
+      var btn = form.querySelector('button[type="submit"]');
+      var originalHtml = btn ? btn.innerHTML : '';
+      var busy = false;
+      function busyLabel(data) {
+        var label = '同步中…';
+        if (data && typeof data.message === 'string' && data.message.indexOf('等待') !== -1) {
+          label = '等待刷新完成…';
+        }
+        var started = data && data.started_at ? Number(data.started_at) : 0;
+        if (started > 0) {
+          var elapsed = Math.floor(Date.now() / 1000 - started);
+          if (elapsed > 0) { label += ' ' + elapsed + 's'; }
+        }
+        return label;
+      }
+      function setBusy(on, data) {
+        busy = on;
+        if (!btn) { return; }
+        btn.disabled = on;
+        btn.classList.toggle('is-loading', on);
+        btn.innerHTML = on
+          ? '<span class="btn-spinner" aria-hidden="true"></span>' + busyLabel(data)
+          : originalHtml;
+      }
+      function handleResult(data) {
+        setBusy(false);
+        if (!data) {
+          showTopFlash('同步任务状态异常，请刷新页面查看结果。', 'error');
+          return;
+        }
+        showTopFlash(
+          data.message || (data.ok ? '同步完成。' : '同步失败，请稍后重试。'),
+          data.category || (data.ok ? 'success' : 'error')
+        );
+      }
+      function poll(jobId, failures) {
+        fetch('/actions/sync-jobs/' + encodeURIComponent(jobId), {
+          headers: { 'X-Requested-With': 'fetch' },
+          credentials: 'same-origin'
+        }).then(function (resp) {
+          if (resp.redirected && resp.url.indexOf('/login') !== -1) {
+            window.location = resp.url;
+            return { redirecting: true };
+          }
+          return resp.json().catch(function () {
+            return { ok: false, message: '同步状态查询失败，请刷新页面确认同步结果。' };
+          });
+        }).then(function (data) {
+          if (!data || data.redirecting) { return; }
+          if (data.status === 'queued' || data.status === 'running') {
+            setBusy(true, data);
+            setTimeout(function () { poll(jobId, 0); }, 800);
+            return;
+          }
+          if (!data.status && !data.ok) {
+            if (failures < 3) {
+              setTimeout(function () { poll(jobId, failures + 1); }, 1200);
+              return;
+            }
+          }
+          handleResult(data);
+        }).catch(function () {
+          if (failures < 3) {
+            setTimeout(function () { poll(jobId, failures + 1); }, 1200);
+            return;
+          }
+          handleResult({ ok: false, message: '同步状态查询失败，请检查网络后刷新重试。' });
+        });
+      }
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        if (busy) { return; }
+        setBusy(true);
+        fetch(form.action, {
+          method: 'POST',
+          body: new FormData(form),
+          headers: { 'X-Requested-With': 'fetch' },
+          credentials: 'same-origin'
+        }).then(function (resp) {
+          if (resp.redirected && resp.url.indexOf('/login') !== -1) {
+            window.location = resp.url;
+            return { redirecting: true };
+          }
+          return resp.json().catch(function () {
+            return { ok: false, message: '同步请求失败，请稍后重试。' };
+          });
+        }).then(function (data) {
+          if (!data || data.redirecting) { return; }
+          if (data.ok && (data.status === 'queued' || data.status === 'running') && data.job_id) {
+            setBusy(true, data);
+            poll(data.job_id, 0);
+            return;
+          }
+          handleResult(data);
+        }).catch(function () {
+          setBusy(false);
+          showTopFlash('同步请求失败，请检查网络后重试。', 'error');
+        });
+      });
+
+      // 页面刷新后恢复正在运行的同步进度
+      fetch('/actions/sync-current', {
+        headers: { 'X-Requested-With': 'fetch' },
+        credentials: 'same-origin'
+      }).then(function (resp) {
+        if (resp.redirected && resp.url.indexOf('/login') !== -1) {
+          return null;
+        }
+        return resp.json().catch(function () { return null; });
+      }).then(function (data) {
+        if (!data || !data.ok || !data.active || !data.job_id) { return; }
+        if (data.status !== 'queued' && data.status !== 'running') { return; }
+        setBusy(true, data);
+        showTopFlash(data.message || '正在同步 OneDrive…', 'warning');
+        poll(data.job_id, 0);
+      }).catch(function () {});
+    });
+  </script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

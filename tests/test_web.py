@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from PIL import Image
-from werkzeug.security import generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from photoframe.config import Paths
 from photoframe.log import close_logging, setup_logging
@@ -43,15 +43,37 @@ def extract_csrf(response) -> str:
 
 
 def mirror_runner(src_dir: Path, returncode: int = 0, stderr: str = ""):
+    src_root = Path(src_dir)
+    image_suffixes = {".jpg", ".jpeg", ".png", ".heic", ".heif"}
+
     def runner(cmd, **kwargs):
+        if len(cmd) > 1 and cmd[1] == "copyto":
+            src, dst = str(cmd[2]), str(cmd[3])
+            if src.startswith("onedrive:"):
+                remote_file = src_root / src.rsplit("/", 1)[-1]
+                if returncode != 0 or not remote_file.is_file():
+                    return SimpleNamespace(
+                        returncode=returncode if returncode else 1,
+                        stdout="",
+                        stderr=stderr or "object not found",
+                    )
+                Path(dst).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(remote_file, dst)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            remote_file = src_root / dst.rsplit("/", 1)[-1]
+            if returncode != 0:
+                return SimpleNamespace(returncode=returncode, stdout="", stderr=stderr)
+            remote_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, remote_file)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         dest = Path(cmd[3])
         dest.mkdir(parents=True, exist_ok=True)
         if returncode == 0:
             for existing in dest.iterdir():
                 if existing.is_file():
                     existing.unlink()
-            for item in Path(src_dir).iterdir():
-                if item.is_file():
+            for item in src_root.iterdir():
+                if item.is_file() and item.suffix.lower() in image_suffixes:
                     shutil.copy2(item, dest / item.name)
         return SimpleNamespace(returncode=returncode, stdout="", stderr=stderr)
 
@@ -175,7 +197,7 @@ class WebAuthTest(unittest.TestCase):
             actions = [a["action"] for a in db.list_audit()]
             self.assertGreaterEqual(actions.count("login_failed"), 5)
 
-    def test_login_when_password_not_configured(self):
+    def test_login_when_password_not_configured_uses_default(self):
         other_root = self.tmp / "other"
         paths = Paths.from_root(other_root)
         paths.ensure_dirs()
@@ -183,11 +205,18 @@ class WebAuthTest(unittest.TestCase):
         app.config.update(TESTING=True)
         client = app.test_client()
         token = extract_csrf(client.get("/login"))
-        resp = client.post(
+        # 首次启动自动初始化默认管理员：admin / 20260913
+        wrong = client.post(
             "/login", data={"username": "admin", "password": "secret123", "csrf_token": token}
         )
-        self.assertEqual(resp.status_code, 503)
-        self.assertIn("photoframe passwd", resp.get_data(as_text=True))
+        self.assertEqual(wrong.status_code, 401)
+        resp = client.post(
+            "/login", data={"username": "admin", "password": "20260913", "csrf_token": token}
+        )
+        self.assertEqual(resp.status_code, 302)
+        with Database(paths.db_path) as db:
+            self.assertEqual(db.get_setting("admin_username"), "admin")
+            self.assertTrue(check_password_hash(db.get_setting("admin_password_hash"), "20260913"))
 
     def test_csrf_required_for_posts(self):
         client = self.logged_in_client()
